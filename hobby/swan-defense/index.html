@@ -21,17 +21,19 @@
 <div class="bar" id="stats"></div>
 <canvas id="c" width="800" height="600" aria-label="Game board"></canvas>
 <div class="bar" id="shop"></div>
+<div class="bar" id="upgrades" style="min-height:42px"></div>
 <div class="bar">
   <button id="wave">Start wave (Space)</button>
   <button id="pause">Pause (P)</button>
-  <button id="reset">Restart</button>
+  <button id="speed">Speed: 1x</button>
+  <button id="reset">Restart from level 1</button>
 </div>
-<p>Pick a defender, then click the paper to place it. Keys 1, 2, 3 pick defenders. Splashing droplets earns paper to buy more. Survive 10 waves!</p>
+<p>Pick a defender, then click the paper to place it. Keys 1, 2, 3 pick defenders. Splashing droplets earns paper to buy more. <b>Click a defender you already placed to upgrade it.</b> Every 10th level brings giant bosses, and orange fire warriors burn your defenders. Survive 100 levels! Your progress is saved after each level.</p>
 <p><b>Player 1's gun:</b> A and D to aim, hold W to shoot. &nbsp; <b>Player 2's gun:</b> ← and → to aim, hold ↑ to shoot.</p>
 
 <script>
 const cv = document.getElementById('c'), g = cv.getContext('2d');
-const CX = 400, CY = 300, LAST_WAVE = 10;
+const CX = 400, CY = 300, LAST_WAVE = 100;
 
 // Tweak these numbers to change the game!
 const TOWERS = {
@@ -43,7 +45,20 @@ const DROPS = {
   small: { hp:20,  speed:45, size:11, reward:8,  bite:1 },
   fast:  { hp:15,  speed:85, size:9,  reward:10, bite:1 },
   big:   { hp:90,  speed:28, size:19, reward:25, bite:3 },
-  boss:  { hp:700, speed:18, size:36, reward:150, bite:20 },
+  boss:  { hp:700, speed:18, size:36, reward:150, bite:10 },
+  fire:  { hp:45,  speed:40, size:13, reward:15, bite:2 },
+};
+// How much each level makes the warriors tougher
+const TOUGHER = 0.06, FIRE_BURN = 15;
+
+// Upgrades: what each defender can fold into next
+const UPGRADES = {
+  shooter:  [{ to:'cannon',   cost:80,  set:{ name:'Paper Cannon', damage:35, reload:1.0, range:155, blast:45 } }],
+  cannon:   [{ to:'machine',  cost:150, set:{ name:'Paper Machine Gun', damage:12, reload:0.12, range:165, blast:0 } }],
+  sword:    [{ to:'electric', cost:100, set:{ name:'Electric Sword', damage:30, range:70, color:'#e0b400' } },
+             { to:'water',    cost:100, set:{ name:'Water Sword', damage:30, range:75, color:'#17a5a5' } }],
+  katana:   [{ to:'katana2',  cost:120, set:{ name:'Katana (2 blades)', blades:2, range:90 } }],
+  katana2:  [{ to:'katana3',  cost:200, set:{ name:'Katana (3 blades)', blades:3, range:100 } }],
 };
 
 // The paper guns that people control
@@ -54,11 +69,28 @@ const PLAYERS = [
 ];
 const held = new Set();   // keys being held down right now
 
-let s, choice = 'shooter', mouse = null;
+let s, choice = 'shooter', mouse = null, selected = null, speed = 1;
+const SAVE = 'swanDefenseSave';
 
+function fresh() {
+  selected = null;
+  s = { hp:20, paper:150, wave:0, towers:[], drops:[], shots:[], splashes:[], zaps:[], queue:[], timer:0, state:'ready', paused:false,
+        guns: PLAYERS.map(p => ({ ...p, y:CY, angle:p.start, wait:0, life:100 })) };
+}
 function reset() {
-  s = { hp:20, paper:150, wave:0, towers:[], drops:[], shots:[], splashes:[], queue:[], timer:0, state:'ready', paused:false,
-        guns: PLAYERS.map(p => ({ ...p, y:CY, angle:p.start, wait:0 })) };
+  fresh();
+  try { localStorage.removeItem(SAVE); } catch (e) {}
+  ui();
+}
+function save() {
+  try { localStorage.setItem(SAVE, JSON.stringify({ hp:s.hp, paper:s.paper, wave:s.wave, towers:s.towers })); } catch (e) {}
+}
+function load() {
+  fresh();
+  try {
+    const d = JSON.parse(localStorage.getItem(SAVE));
+    if (d) Object.assign(s, d);
+  } catch (e) {}
   ui();
 }
 
@@ -67,12 +99,14 @@ function startWave() {
   s.wave++;
   const w = s.wave;
   s.queue = [];
-  for (let i = 0; i < 5 + w * 3; i++) {
-    if (w >= 5 && i % 6 === 5) s.queue.push('big');
+  for (let i = 0; i < Math.min(5 + w * 3, 45); i++) {
+    if (w >= 4 && i % 7 === 4) s.queue.push('fire');
+    else if (w >= 5 && i % 6 === 5) s.queue.push('big');
     else if (w >= 3 && i % 4 === 3) s.queue.push('fast');
     else s.queue.push('small');
   }
-  if (w === LAST_WAVE) s.queue.push('boss');
+  // level 10 = 1 boss, level 20 = 2 bosses ... level 100 = 10 bosses
+  if (w % 10 === 0) for (let i = 0; i < w / 10; i++) s.queue.splice(5 + i * 3, 0, 'boss');
   s.state = 'fighting';
   s.timer = 0;
   ui();
@@ -84,7 +118,7 @@ function spawn(type) {
   let x = Math.random() * 800, y = Math.random() * 600;
   const side = Math.floor(Math.random() * 4);
   if (side === 0) y = -30; else if (side === 1) y = 630; else if (side === 2) x = -30; else x = 830;
-  const hp = d.hp * (1 + (s.wave - 1) * 0.15);
+  const hp = d.hp * (1 + (s.wave - 1) * TOUGHER);
   s.drops.push({ ...d, type, x, y, hp, max:hp });
 }
 
@@ -95,12 +129,25 @@ function canPlace(x, y) {
     s.towers.every(t => Math.hypot(x - t.x, y - t.y) > 38);
 }
 
+function upgrade(t, u) {
+  if (s.paused || s.paper < u.cost || !s.towers.includes(t)) return;
+  s.paper -= u.cost;
+  Object.assign(t, u.set, { type:u.to });
+  if (s.state === 'ready') save();
+  ui();
+}
+
 function place(x, y) {
   const t = TOWERS[choice];
   if (s.paused || s.state === 'won' || s.state === 'lost') return;
+  // clicking a defender selects it for upgrading
+  const clicked = s.towers.find(o => Math.hypot(x - o.x, y - o.y) < 22);
+  if (clicked) { selected = clicked; ui(); return; }
+  selected = null; ui();
   if (s.paper < t.cost || !canPlace(x, y)) return;
   s.paper -= t.cost;
-  s.towers.push({ ...t, type:choice, x, y, wait:0, angle:0, swing:0 });
+  s.towers.push({ ...t, type:choice, x, y, wait:0, angle:0, swing:0, life:100, blades:1 });
+  if (s.state === 'ready') save();
   ui();
 }
 
@@ -119,6 +166,8 @@ function splash(x, y, n) {
 function update(dt) {
   for (const p of s.splashes) { p.x += p.vx*dt; p.y += p.vy*dt; p.life -= dt; }
   s.splashes = s.splashes.filter(p => p.life > 0);
+  s.zaps.forEach(z => z.life -= dt);
+  s.zaps = s.zaps.filter(z => z.life > 0);
 
   // players can turn their guns any time, even between waves
   for (const p of s.guns) {
@@ -128,39 +177,64 @@ function update(dt) {
   if (s.state !== 'fighting') return;
 
   for (const p of s.guns) {
-    if (!held.has(p.fire) || p.wait > 0) continue;
+    if (p.life <= 0 || !held.has(p.fire) || p.wait > 0) continue;
     p.wait = GUN.reload;
-    s.shots.push({ x:p.x, y:p.y, angle:p.angle, damage:GUN.damage, color:p.color, free:true });
+    s.shots.push({ x:p.x, y:p.y, angle:p.angle, damage:GUN.damage * (1 + s.wave * 0.04), color:p.color, free:true });
   }
 
   s.timer -= dt;
   if (s.queue.length && s.timer <= 0) {
     spawn(s.queue.shift());
-    s.timer = Math.max(0.35, 1.2 - s.wave * 0.08);
+    s.timer = Math.max(0.4, 1.2 - s.wave * 0.08);
   }
 
+  const defenders = [...s.towers, ...s.guns.filter(p => p.life > 0)];
   for (const d of s.drops) {
-    const dx = CX - d.x, dy = CY - d.y, dist = Math.hypot(dx, dy);
-    if (dist < 34 + d.size) { s.hp -= d.bite; splash(d.x, d.y, 10); d.hp = 0; continue; }
+    if (d.hp <= 0) continue;
+    if (Math.hypot(CX - d.x, CY - d.y) < 34 + d.size) { s.hp -= d.bite; splash(d.x, d.y, 10); d.hp = 0; continue; }
+    let goal = { x:CX, y:CY };
+    if (d.type === 'fire') {
+      // fire warriors go after any defender nearby, and stop to burn it
+      let best = 160;
+      for (const o of defenders) {
+        const far = Math.hypot(o.x - d.x, o.y - d.y);
+        if (o.life > 0 && far < best) { best = far; goal = o; }
+      }
+      if (goal.life > 0 && best < d.size + 20) { goal.life -= FIRE_BURN * dt; continue; }
+    }
+    const dx = goal.x - d.x, dy = goal.y - d.y, dist = Math.hypot(dx, dy);
     d.x += dx/dist * d.speed * dt;
     d.y += dy/dist * d.speed * dt;
   }
+  s.towers = s.towers.filter(t => { if (t.life > 0) return true; splash(t.x, t.y, 15); return false; });
+  if (selected && selected.life <= 0) selected = null;
 
   for (const t of s.towers) {
     t.wait -= dt; t.swing -= dt;
     const inRange = s.drops.filter(d => d.hp > 0 && Math.hypot(d.x-t.x, d.y-t.y) < t.range + d.size);
     if (!inRange.length) continue;
-    // aim at the droplet closest to the swan
-    inRange.sort((a,b) => Math.hypot(a.x-CX,a.y-CY) - Math.hypot(b.x-CX,b.y-CY));
+    // aim at the droplet closest to the swan (water swords go for fire first)
+    const rank = d => Math.hypot(d.x-CX, d.y-CY) - (t.type === 'water' && d.type === 'fire' ? 1000 : 0);
+    inRange.sort((a,b) => rank(a) - rank(b));
     const target = inRange[0];
     t.angle = Math.atan2(target.y - t.y, target.x - t.x);
     if (t.wait > 0) continue;
     t.wait = t.reload;
-    if (t.type === 'shooter') s.shots.push({ x:t.x, y:t.y, target, damage:t.damage, angle:t.angle });
+    if (['shooter','cannon','machine'].includes(t.type)) {
+      s.shots.push({ x:t.x, y:t.y, target, damage:t.damage, blast:t.blast, angle:t.angle });
+      continue;
+    }
+    t.swing = 0.2;
+    if (t.type.startsWith('katana')) inRange.forEach(d => hurt(d, t.damage * t.blades));
+    else if (t.type === 'water') hurt(target, target.type === 'fire' ? t.damage * 5 : t.damage);
     else {
-      t.swing = 0.2;
-      // swords hit one droplet, katanas slice everything nearby
-      (t.type === 'katana' ? inRange : [target]).forEach(d => hurt(d, t.damage));
+      hurt(target, t.damage);
+      if (t.type === 'electric')   // electricity jumps to droplets nearby
+        for (const d of s.drops)
+          if (d !== target && d.hp > 0 && d.type !== 'fire' && Math.hypot(d.x-target.x, d.y-target.y) < 70) {
+            hurt(d, t.damage * 0.6);
+            s.zaps.push({ a:{ x:target.x, y:target.y }, b:{ x:d.x, y:d.y }, life:.15 });
+          }
     }
   }
 
@@ -176,17 +250,27 @@ function update(dt) {
     if (b.target.hp <= 0) { b.done = true; continue; }
     const dx = b.target.x - b.x, dy = b.target.y - b.y, dist = Math.hypot(dx, dy), step = 420 * dt;
     b.angle = Math.atan2(dy, dx);
-    if (dist <= step + b.target.size) { hurt(b.target, b.damage); b.done = true; }
+    if (dist <= step + b.target.size) {
+      hurt(b.target, b.damage); b.done = true;
+      if (b.blast) {   // cannon balls burst
+        splash(b.target.x, b.target.y, 12);
+        for (const d of s.drops)
+          if (d !== b.target && Math.hypot(d.x-b.target.x, d.y-b.target.y) < b.blast) hurt(d, b.damage * 0.5);
+      }
+    }
     else { b.x += dx/dist*step; b.y += dy/dist*step; }
   }
   s.shots = s.shots.filter(b => !b.done);
   s.drops = s.drops.filter(d => d.hp > 0);
 
-  if (s.hp <= 0) { s.hp = 0; s.state = 'lost'; }
+  if (s.hp <= 0) { s.hp = 0; s.state = 'lost'; selected = null; }
   else if (!s.queue.length && !s.drops.length) {
     s.shots = [];
+    // between levels: defenders are repaired and lost paper guns are refolded
+    [...s.towers, ...s.guns].forEach(o => o.life = 100);
+    if (s.wave % 10 === 0) s.hp = Math.min(20, s.hp + 5);
     if (s.wave === LAST_WAVE) s.state = 'won';
-    else { s.state = 'ready'; s.paper += 30; }
+    else { s.state = 'ready'; s.paper += 30; save(); }
   }
   ui();
 }
@@ -222,21 +306,42 @@ function drawTower(t) {
   g.rotate(t.angle + (t.swing > 0 ? (t.swing - .1) * 12 : 0));
   if (t.type === 'shooter') {
     poly([[-4,-6],[22,-4],[22,4],[-4,6]], '#fffdf5');
-  } else if (t.type === 'sword') {
+  } else if (t.type === 'cannon') {
+    poly([[-6,-10],[24,-8],[24,8],[-6,10]], '#555');
+    circle(0, 0, 6, '#222');
+  } else if (t.type === 'machine') {
+    for (const y of [-8,-2,4]) poly([[-4,y],[30,y],[30,y+4],[-4,y+4]], '#fffdf5');
+  } else if (['sword','electric','water'].includes(t.type)) {
     poly([[4,-8],[9,-8],[9,8],[4,8]], '#8a5a2b');
-    poly([[9,-4],[34,-4],[42,0],[34,4],[9,4]], '#fffdf5');
+    poly([[9,-4],[34,-4],[42,0],[34,4],[9,4]], t.type === 'electric' ? '#ffe94a' : t.type === 'water' ? '#8ef0ee' : '#fffdf5');
   } else {
+   for (let i = 0; i < t.blades; i++) {
+    g.save(); g.rotate(i * Math.PI * 2 / t.blades);
     poly([[-2,-3],[12,-3],[12,3],[-2,3]], '#222');
     g.beginPath(); g.moveTo(12,-3); g.quadraticCurveTo(40,-8,58,-14); g.quadraticCurveTo(40,4,12,3);
     g.closePath(); g.fillStyle = '#fffdf5'; g.fill(); g.strokeStyle = '#776'; g.stroke();
+    g.restore();
+   }
   }
   g.restore();
-  if (t.type === 'katana' && t.swing > 0) {
+  lifeBar(t);
+  if (t === selected) {
+    g.beginPath(); g.arc(t.x, t.y, t.range, 0, 7); g.strokeStyle = '#d9731a'; g.lineWidth = 2; g.stroke();
+  }
+  if (t.type.startsWith('katana') && t.swing > 0) {
     g.beginPath(); g.arc(t.x, t.y, t.range, 0, 7); g.strokeStyle = '#fff'; g.lineWidth = 6; g.stroke();
   }
 }
 
+function lifeBar(o) {
+  if (o.life >= 100) return;
+  g.fillStyle = '#000'; g.fillRect(o.x - 18, o.y - 28, 36, 4);
+  g.fillStyle = '#ff7a1a'; g.fillRect(o.x - 18, o.y - 28, 36 * Math.max(0, o.life) / 100, 4);
+}
+
 function drawGun(p) {
+  if (p.life <= 0) return;
+  lifeBar(p);
   g.save(); g.translate(p.x, p.y);
   // dotted aiming line
   g.setLineDash([4,10]); g.strokeStyle = p.color; g.lineWidth = 2;
@@ -258,8 +363,9 @@ function drawDrop(d) {
   g.bezierCurveTo(r*.3, -r, r, -r*.6, r, 0);
   g.arc(0, 0, r, 0, Math.PI);
   g.bezierCurveTo(-r, -r*.6, -r*.3, -r, 0, -r*1.7);
-  g.fillStyle = d.type === 'boss' ? '#1d4f9c' : d.type === 'fast' ? '#57d4e8' : '#3d9be9';
-  g.fill(); g.strokeStyle = '#17497a'; g.lineWidth = 2; g.stroke();
+  g.fillStyle = d.type === 'fire' ? '#ff6a1a' : d.type === 'boss' ? '#1d4f9c' : d.type === 'fast' ? '#57d4e8' : '#3d9be9';
+  g.fill(); g.strokeStyle = d.type === 'fire' ? '#9c2a00' : '#17497a'; g.lineWidth = 2; g.stroke();
+  if (d.type === 'fire') circle(0, r*.45, r*.35, '#ffd23f');
   // angry warrior face + headband
   g.fillStyle = '#c0392b'; g.fillRect(-r*.85, -r*.55, r*1.7, r*.28);
   circle(-r*.35, 0, r*.17, '#102a43'); circle(r*.35, 0, r*.17, '#102a43');
@@ -293,17 +399,22 @@ function draw() {
     poly([[10,0],[-8,-6],[-3,0],[-8,6]], b.color || '#fff');
     g.restore();
   }
+  for (const z of s.zaps) {
+    g.beginPath(); g.moveTo(z.a.x, z.a.y);
+    g.lineTo((z.a.x+z.b.x)/2 + 8, (z.a.y+z.b.y)/2 - 8); g.lineTo(z.b.x, z.b.y);
+    g.strokeStyle = '#e8b800'; g.lineWidth = 3; g.stroke();
+  }
   for (const p of s.splashes) circle(p.x, p.y, 3, '#3d9be9');
 
   // placement preview
-  if (mouse && (s.state === 'ready' || s.state === 'fighting') && !s.paused) {
+  if (mouse && !s.towers.some(o => Math.hypot(mouse.x-o.x, mouse.y-o.y) < 22) && (s.state === 'ready' || s.state === 'fighting') && !s.paused) {
     const t = TOWERS[choice], ok = s.paper >= t.cost && canPlace(mouse.x, mouse.y);
     circle(mouse.x, mouse.y, t.range, ok ? 'rgba(90,160,70,.18)' : 'rgba(220,60,50,.18)');
     circle(mouse.x, mouse.y, 16, ok ? t.color : '#999');
   }
 
-  if (s.state === 'won') banner('The swan is safe!', 'You win! Press Restart to play again.');
-  else if (s.state === 'lost') banner('The swan got soggy!', 'Press Restart to try again.');
+  if (s.state === 'won') banner('The swan is safe!', 'You beat all 100 levels!');
+  else if (s.state === 'lost') banner('The swan got soggy!', 'Press R to retry this level.');
   else if (s.paused) banner('Paused', 'Press P to keep playing.');
 }
 
@@ -317,9 +428,29 @@ const shopButtons = Object.entries(TOWERS).map(([key, t], i) => {
   return [key, b];
 });
 
+let shown = '';
+function upgradeUi() {
+  const list = selected ? UPGRADES[selected.type] || [] : [];
+  const key = selected ? [selected.x, selected.y, selected.type, list.map(u => s.paper >= u.cost), s.paused].join() : '';
+  if (key === shown) return;   // only rebuild when something changed
+  shown = key;
+  const box = $('upgrades');
+  box.textContent = !selected ? '' : list.length ? `${selected.name} can fold into:` : `${selected.name} is fully upgraded!`;
+  for (const u of list) {
+    const b = document.createElement('button');
+    b.textContent = `${u.set.name} (${u.cost})`;
+    b.disabled = s.paper < u.cost || s.paused;
+    const t = selected;
+    b.onclick = () => upgrade(t, u);
+    box.appendChild(b);
+  }
+}
+
 function ui() {
-  $('stats').textContent = `🦢 Swan health: ${s.hp}   |   📄 Paper: ${s.paper}   |   💧 Wave: ${s.wave} / ${LAST_WAVE}`;
+  $('stats').textContent = `🦢 Swan health: ${s.hp}   |   📄 Paper: ${s.paper}   |   💧 Level: ${s.wave} / ${LAST_WAVE}`;
+  upgradeUi();
   for (const [key, b] of shopButtons) b.classList.toggle('on', key === choice);
+  $('speed').textContent = `Speed: ${speed}x`;
   $('wave').disabled = s.state !== 'ready' || s.paused;
   $('pause').textContent = s.paused ? 'Resume (P)' : 'Pause (P)';
 }
@@ -334,7 +465,14 @@ cv.onpointerdown = e => { const p = pos(e); mouse = p; place(p.x, p.y); };
 
 $('wave').onclick = startWave;
 $('pause').onclick = () => { s.paused = !s.paused; ui(); };
-$('reset').onclick = reset;
+$('reset').onclick = e => {
+  // press twice so nobody erases their progress by accident
+  const b = e.target;
+  if (b.dataset.sure) { reset(); delete b.dataset.sure; b.textContent = 'Restart from level 1'; }
+  else { b.dataset.sure = 1; b.textContent = 'Click again to erase progress';
+         setTimeout(() => { delete b.dataset.sure; b.textContent = 'Restart from level 1'; }, 3000); }
+};
+$('speed').onclick = () => { speed = speed % 3 + 1; ui(); };
 
 addEventListener('keyup', e => held.delete(e.code));
 addEventListener('blur', () => held.clear());
@@ -345,6 +483,7 @@ addEventListener('keydown', e => {
   if (keys[e.key - 1]) { choice = keys[e.key - 1]; ui(); }
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) startWave(); }
   if (e.key.toLowerCase() === 'p') $('pause').click();
+  if (e.key.toLowerCase() === 'r' && s.state === 'lost') load();
 });
 // stop Space from also "clicking" whichever button has focus
 addEventListener('keyup', e => { if (e.code === 'Space') e.preventDefault(); });
@@ -353,11 +492,11 @@ let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
   last = now;
-  if (!s.paused) update(dt);
+  if (!s.paused) for (let i = 0; i < speed; i++) update(dt);
   draw();
   requestAnimationFrame(loop);
 }
-reset();
+load();
 requestAnimationFrame(loop);
 </script>
 </body>
