@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paper Swan Defense</title>
+<style>
+  body { margin:0; background:#3b2f2a; color:#fff8e7; font:15px system-ui,sans-serif; display:flex; flex-direction:column; align-items:center; padding:8px; }
+  h1 { margin:4px 0; font-size:22px; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; align-items:center; margin:6px 0; }
+  button { font:inherit; padding:7px 12px; border:2px solid #8a7660; border-radius:8px; background:#fff8e7; color:#3b2f2a; cursor:pointer; }
+  button.on { background:#ffd45e; border-color:#d9731a; }
+  button:disabled { opacity:.45; cursor:default; }
+  canvas { width:min(100%, 800px, 112vh); aspect-ratio:4/3; border-radius:10px; touch-action:none; cursor:crosshair; }
+  p { margin:4px; max-width:800px; text-align:center; opacity:.85; }
+</style>
+</head>
+<body>
+<a href="/hobby/" style="color:inherit">&larr; Back to Hobbies</a>
+<h1>Paper Swan Defense</h1>
+<div class="bar" id="stats"></div>
+<canvas id="c" width="800" height="600" aria-label="Game board"></canvas>
+<div class="bar" id="shop"></div>
+<div class="bar">
+  <button id="wave">Start wave (Space)</button>
+  <button id="pause">Pause (P)</button>
+  <button id="reset">Restart</button>
+</div>
+<p>Pick a defender, then click the paper to place it. Keys 1, 2, 3 pick defenders. Splashing droplets earns paper to buy more. Survive 10 waves!</p>
+<p><b>Player 1's gun:</b> A and D to aim, hold W to shoot. &nbsp; <b>Player 2's gun:</b> ← and → to aim, hold ↑ to shoot.</p>
+
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const CX = 400, CY = 300, LAST_WAVE = 10;
+
+// Tweak these numbers to change the game!
+const TOWERS = {
+  shooter: { name:'Paper Shooter', cost:50,  range:140, damage:10, reload:0.6, color:'#e8574a' },
+  sword:   { name:'Paper Sword',   cost:70,  range:60,  damage:22, reload:0.5, color:'#4a7fe8' },
+  katana:  { name:'Paper Katana',  cost:120, range:80,  damage:35, reload:1.0, color:'#5a9e4b' },
+};
+const DROPS = {
+  small: { hp:20,  speed:45, size:11, reward:8,  bite:1 },
+  fast:  { hp:15,  speed:85, size:9,  reward:10, bite:1 },
+  big:   { hp:90,  speed:28, size:19, reward:25, bite:3 },
+  boss:  { hp:700, speed:18, size:36, reward:150, bite:20 },
+};
+
+// The paper guns that people control
+const GUN = { damage:10, reload:0.3, turn:3.2, speed:520 };
+const PLAYERS = [
+  { name:'Player 1', x:CX-90, color:'#f29a2e', start:Math.PI, left:'KeyA', right:'KeyD', fire:'KeyW' },
+  { name:'Player 2',     x:CX+90, color:'#8e5bd0', start:0,       left:'ArrowLeft', right:'ArrowRight', fire:'ArrowUp' },
+];
+const held = new Set();   // keys being held down right now
+
+let s, choice = 'shooter', mouse = null;
+
+function reset() {
+  s = { hp:20, paper:150, wave:0, towers:[], drops:[], shots:[], splashes:[], queue:[], timer:0, state:'ready', paused:false,
+        guns: PLAYERS.map(p => ({ ...p, y:CY, angle:p.start, wait:0 })) };
+  ui();
+}
+
+function startWave() {
+  if (s.state !== 'ready' || s.paused) return;
+  s.wave++;
+  const w = s.wave;
+  s.queue = [];
+  for (let i = 0; i < 5 + w * 3; i++) {
+    if (w >= 5 && i % 6 === 5) s.queue.push('big');
+    else if (w >= 3 && i % 4 === 3) s.queue.push('fast');
+    else s.queue.push('small');
+  }
+  if (w === LAST_WAVE) s.queue.push('boss');
+  s.state = 'fighting';
+  s.timer = 0;
+  ui();
+}
+
+function spawn(type) {
+  const d = DROPS[type];
+  // pick a random point just outside the edge
+  let x = Math.random() * 800, y = Math.random() * 600;
+  const side = Math.floor(Math.random() * 4);
+  if (side === 0) y = -30; else if (side === 1) y = 630; else if (side === 2) x = -30; else x = 830;
+  const hp = d.hp * (1 + (s.wave - 1) * 0.15);
+  s.drops.push({ ...d, type, x, y, hp, max:hp });
+}
+
+function canPlace(x, y) {
+  return x > 20 && x < 780 && y > 20 && y < 580 &&
+    Math.hypot(x - CX, y - CY) > 65 &&
+    s.guns.every(p => Math.hypot(x - p.x, y - p.y) > 38) &&
+    s.towers.every(t => Math.hypot(x - t.x, y - t.y) > 38);
+}
+
+function place(x, y) {
+  const t = TOWERS[choice];
+  if (s.paused || s.state === 'won' || s.state === 'lost') return;
+  if (s.paper < t.cost || !canPlace(x, y)) return;
+  s.paper -= t.cost;
+  s.towers.push({ ...t, type:choice, x, y, wait:0, angle:0, swing:0 });
+  ui();
+}
+
+function hurt(d, amount) {
+  if (d.hp <= 0) return;
+  d.hp -= amount;
+  splash(d.x, d.y, 3);
+  if (d.hp <= 0) { s.paper += d.reward; splash(d.x, d.y, 12); }
+}
+
+function splash(x, y, n) {
+  for (let i = 0; i < n; i++)
+    s.splashes.push({ x, y, vx:(Math.random()-.5)*160, vy:(Math.random()-.5)*160, life:.4 });
+}
+
+function update(dt) {
+  for (const p of s.splashes) { p.x += p.vx*dt; p.y += p.vy*dt; p.life -= dt; }
+  s.splashes = s.splashes.filter(p => p.life > 0);
+
+  // players can turn their guns any time, even between waves
+  for (const p of s.guns) {
+    p.angle += ((held.has(p.right) ? 1 : 0) - (held.has(p.left) ? 1 : 0)) * GUN.turn * dt;
+    p.wait -= dt;
+  }
+  if (s.state !== 'fighting') return;
+
+  for (const p of s.guns) {
+    if (!held.has(p.fire) || p.wait > 0) continue;
+    p.wait = GUN.reload;
+    s.shots.push({ x:p.x, y:p.y, angle:p.angle, damage:GUN.damage, color:p.color, free:true });
+  }
+
+  s.timer -= dt;
+  if (s.queue.length && s.timer <= 0) {
+    spawn(s.queue.shift());
+    s.timer = Math.max(0.35, 1.2 - s.wave * 0.08);
+  }
+
+  for (const d of s.drops) {
+    const dx = CX - d.x, dy = CY - d.y, dist = Math.hypot(dx, dy);
+    if (dist < 34 + d.size) { s.hp -= d.bite; splash(d.x, d.y, 10); d.hp = 0; continue; }
+    d.x += dx/dist * d.speed * dt;
+    d.y += dy/dist * d.speed * dt;
+  }
+
+  for (const t of s.towers) {
+    t.wait -= dt; t.swing -= dt;
+    const inRange = s.drops.filter(d => d.hp > 0 && Math.hypot(d.x-t.x, d.y-t.y) < t.range + d.size);
+    if (!inRange.length) continue;
+    // aim at the droplet closest to the swan
+    inRange.sort((a,b) => Math.hypot(a.x-CX,a.y-CY) - Math.hypot(b.x-CX,b.y-CY));
+    const target = inRange[0];
+    t.angle = Math.atan2(target.y - t.y, target.x - t.x);
+    if (t.wait > 0) continue;
+    t.wait = t.reload;
+    if (t.type === 'shooter') s.shots.push({ x:t.x, y:t.y, target, damage:t.damage, angle:t.angle });
+    else {
+      t.swing = 0.2;
+      // swords hit one droplet, katanas slice everything nearby
+      (t.type === 'katana' ? inRange : [target]).forEach(d => hurt(d, t.damage));
+    }
+  }
+
+  for (const b of s.shots) {
+    if (b.free) {   // player bullets fly straight and hit whatever is in the way
+      b.x += Math.cos(b.angle) * GUN.speed * dt;
+      b.y += Math.sin(b.angle) * GUN.speed * dt;
+      const hit = s.drops.find(d => d.hp > 0 && Math.hypot(d.x - b.x, d.y - b.y) < d.size + 8);
+      if (hit) { hurt(hit, b.damage); b.done = true; }
+      else if (b.x < -40 || b.x > 840 || b.y < -40 || b.y > 640) b.done = true;
+      continue;
+    }
+    if (b.target.hp <= 0) { b.done = true; continue; }
+    const dx = b.target.x - b.x, dy = b.target.y - b.y, dist = Math.hypot(dx, dy), step = 420 * dt;
+    b.angle = Math.atan2(dy, dx);
+    if (dist <= step + b.target.size) { hurt(b.target, b.damage); b.done = true; }
+    else { b.x += dx/dist*step; b.y += dy/dist*step; }
+  }
+  s.shots = s.shots.filter(b => !b.done);
+  s.drops = s.drops.filter(d => d.hp > 0);
+
+  if (s.hp <= 0) { s.hp = 0; s.state = 'lost'; }
+  else if (!s.queue.length && !s.drops.length) {
+    s.shots = [];
+    if (s.wave === LAST_WAVE) s.state = 'won';
+    else { s.state = 'ready'; s.paper += 30; }
+  }
+  ui();
+}
+
+// ---------- drawing ----------
+function poly(points, fill) {
+  g.beginPath();
+  points.forEach(([x,y], i) => i ? g.lineTo(x,y) : g.moveTo(x,y));
+  g.closePath();
+  g.fillStyle = fill; g.fill();
+  g.strokeStyle = 'rgba(60,45,35,.5)'; g.lineWidth = 1.5; g.stroke();
+}
+function circle(x, y, r, fill) {
+  g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = fill; g.fill();
+}
+
+function drawSwan() {
+  g.save(); g.translate(CX, CY);
+  circle(0, 8, 52, 'rgba(120,90,60,.15)');
+  poly([[-48,2],[-20,26],[22,24],[34,2]], '#ffffff');       // body
+  poly([[-48,2],[-20,26],[-6,8]], '#dfe6ee');               // tail fold
+  poly([[-24,6],[-34,-34],[12,6]], '#f1f4f8');              // wing
+  poly([[20,10],[34,2],[44,-36],[34,-34]], '#e6ecf3');      // neck
+  poly([[44,-36],[34,-34],[38,-44]], '#ffffff');            // head
+  poly([[44,-36],[56,-26],[39,-33]], '#f29a2e');            // beak
+  g.restore();
+}
+
+function drawTower(t) {
+  g.save(); g.translate(t.x, t.y);
+  poly([[0,-18],[18,0],[0,18],[-18,0]], t.color);           // folded paper base
+  poly([[0,-18],[18,0],[0,0]], 'rgba(255,255,255,.3)');
+  g.rotate(t.angle + (t.swing > 0 ? (t.swing - .1) * 12 : 0));
+  if (t.type === 'shooter') {
+    poly([[-4,-6],[22,-4],[22,4],[-4,6]], '#fffdf5');
+  } else if (t.type === 'sword') {
+    poly([[4,-8],[9,-8],[9,8],[4,8]], '#8a5a2b');
+    poly([[9,-4],[34,-4],[42,0],[34,4],[9,4]], '#fffdf5');
+  } else {
+    poly([[-2,-3],[12,-3],[12,3],[-2,3]], '#222');
+    g.beginPath(); g.moveTo(12,-3); g.quadraticCurveTo(40,-8,58,-14); g.quadraticCurveTo(40,4,12,3);
+    g.closePath(); g.fillStyle = '#fffdf5'; g.fill(); g.strokeStyle = '#776'; g.stroke();
+  }
+  g.restore();
+  if (t.type === 'katana' && t.swing > 0) {
+    g.beginPath(); g.arc(t.x, t.y, t.range, 0, 7); g.strokeStyle = '#fff'; g.lineWidth = 6; g.stroke();
+  }
+}
+
+function drawGun(p) {
+  g.save(); g.translate(p.x, p.y);
+  // dotted aiming line
+  g.setLineDash([4,10]); g.strokeStyle = p.color; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(Math.cos(p.angle)*34, Math.sin(p.angle)*34);
+  g.lineTo(Math.cos(p.angle)*150, Math.sin(p.angle)*150); g.stroke(); g.setLineDash([]);
+  circle(0, 0, 17, p.color);
+  g.fillStyle = '#3b2f2a'; g.textAlign = 'center'; g.font = 'bold 14px system-ui';
+  g.fillText(p.name, 0, 34);
+  g.rotate(p.angle);
+  poly([[0,-5],[30,-5],[30,3],[10,3],[7,13],[0,13]], '#fffdf5');   // folded paper gun
+  g.restore();
+}
+
+function drawDrop(d) {
+  const r = d.size;
+  g.save(); g.translate(d.x, d.y);
+  g.beginPath();
+  g.moveTo(0, -r*1.7);
+  g.bezierCurveTo(r*.3, -r, r, -r*.6, r, 0);
+  g.arc(0, 0, r, 0, Math.PI);
+  g.bezierCurveTo(-r, -r*.6, -r*.3, -r, 0, -r*1.7);
+  g.fillStyle = d.type === 'boss' ? '#1d4f9c' : d.type === 'fast' ? '#57d4e8' : '#3d9be9';
+  g.fill(); g.strokeStyle = '#17497a'; g.lineWidth = 2; g.stroke();
+  // angry warrior face + headband
+  g.fillStyle = '#c0392b'; g.fillRect(-r*.85, -r*.55, r*1.7, r*.28);
+  circle(-r*.35, 0, r*.17, '#102a43'); circle(r*.35, 0, r*.17, '#102a43');
+  circle(-r*.45, r*.4, r*.12, 'rgba(255,255,255,.7)');
+  if (d.hp < d.max) {
+    g.fillStyle = '#000'; g.fillRect(-r, -r*1.7-8, r*2, 4);
+    g.fillStyle = '#7ddc55'; g.fillRect(-r, -r*1.7-8, r*2*d.hp/d.max, 4);
+  }
+  g.restore();
+}
+
+function banner(title, sub) {
+  g.fillStyle = 'rgba(40,30,25,.75)'; g.fillRect(0, 230, 800, 140);
+  g.fillStyle = '#fff8e7'; g.textAlign = 'center';
+  g.font = 'bold 40px system-ui'; g.fillText(title, CX, 292);
+  g.font = '20px system-ui'; g.fillText(sub, CX, 335);
+}
+
+function draw() {
+  g.fillStyle = '#f3e9d2'; g.fillRect(0, 0, 800, 600);
+  g.strokeStyle = 'rgba(140,110,80,.15)'; g.lineWidth = 2;   // paper creases
+  g.beginPath(); g.moveTo(0,0); g.lineTo(800,600); g.moveTo(800,0); g.lineTo(0,600);
+  g.moveTo(CX,0); g.lineTo(CX,600); g.moveTo(0,CY); g.lineTo(800,CY); g.stroke();
+
+  drawSwan();
+  s.towers.forEach(drawTower);
+  s.guns.forEach(drawGun);
+  s.drops.forEach(drawDrop);
+  for (const b of s.shots) {
+    g.save(); g.translate(b.x, b.y); g.rotate(b.angle);
+    poly([[10,0],[-8,-6],[-3,0],[-8,6]], b.color || '#fff');
+    g.restore();
+  }
+  for (const p of s.splashes) circle(p.x, p.y, 3, '#3d9be9');
+
+  // placement preview
+  if (mouse && (s.state === 'ready' || s.state === 'fighting') && !s.paused) {
+    const t = TOWERS[choice], ok = s.paper >= t.cost && canPlace(mouse.x, mouse.y);
+    circle(mouse.x, mouse.y, t.range, ok ? 'rgba(90,160,70,.18)' : 'rgba(220,60,50,.18)');
+    circle(mouse.x, mouse.y, 16, ok ? t.color : '#999');
+  }
+
+  if (s.state === 'won') banner('The swan is safe!', 'You win! Press Restart to play again.');
+  else if (s.state === 'lost') banner('The swan got soggy!', 'Press Restart to try again.');
+  else if (s.paused) banner('Paused', 'Press P to keep playing.');
+}
+
+// ---------- buttons and input ----------
+const $ = id => document.getElementById(id);
+const shopButtons = Object.entries(TOWERS).map(([key, t], i) => {
+  const b = document.createElement('button');
+  b.textContent = `${i+1}. ${t.name} (${t.cost})`;
+  b.onclick = () => { choice = key; ui(); };
+  $('shop').appendChild(b);
+  return [key, b];
+});
+
+function ui() {
+  $('stats').textContent = `🦢 Swan health: ${s.hp}   |   📄 Paper: ${s.paper}   |   💧 Wave: ${s.wave} / ${LAST_WAVE}`;
+  for (const [key, b] of shopButtons) b.classList.toggle('on', key === choice);
+  $('wave').disabled = s.state !== 'ready' || s.paused;
+  $('pause').textContent = s.paused ? 'Resume (P)' : 'Pause (P)';
+}
+
+function pos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x:(e.clientX - r.left) * 800 / r.width, y:(e.clientY - r.top) * 600 / r.height };
+}
+cv.onpointermove = e => mouse = pos(e);
+cv.onpointerleave = () => mouse = null;
+cv.onpointerdown = e => { const p = pos(e); mouse = p; place(p.x, p.y); };
+
+$('wave').onclick = startWave;
+$('pause').onclick = () => { s.paused = !s.paused; ui(); };
+$('reset').onclick = reset;
+
+addEventListener('keyup', e => held.delete(e.code));
+addEventListener('blur', () => held.clear());
+addEventListener('keydown', e => {
+  held.add(e.code);
+  if (e.code.startsWith('Arrow')) e.preventDefault();   // don't scroll the page
+  const keys = Object.keys(TOWERS);
+  if (keys[e.key - 1]) { choice = keys[e.key - 1]; ui(); }
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) startWave(); }
+  if (e.key.toLowerCase() === 'p') $('pause').click();
+});
+// stop Space from also "clicking" whichever button has focus
+addEventListener('keyup', e => { if (e.code === 'Space') e.preventDefault(); });
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+  last = now;
+  if (!s.paused) update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
