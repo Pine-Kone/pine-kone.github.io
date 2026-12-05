@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Paper Swan Defense</title>
 <style>
-  body { margin:0; background:#3b2f2a; color:#fff8e7; font:15px system-ui,sans-serif; display:flex; flex-direction:column; align-items:center; padding:8px; }
+  body { margin:0; background:#3b2f2a; color:#fff8e7; font:15px system-ui,sans-serif; display:flex; flex-direction:column; align-items:center; padding:8px; min-height:100vh; box-sizing:border-box; background-attachment:fixed; background-size:cover; background-position:center bottom; }
   h1 { margin:4px 0; font-size:22px; }
   .bar { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; align-items:center; margin:6px 0; }
   button { font:inherit; padding:7px 12px; border:2px solid #8a7660; border-radius:8px; background:#fff8e7; color:#3b2f2a; cursor:pointer; }
   button.on { background:#ffd45e; border-color:#d9731a; }
   button:disabled { opacity:.45; cursor:default; }
   canvas { width:min(100%, 800px, 112vh); aspect-ratio:4/3; border-radius:10px; touch-action:none; cursor:crosshair; }
+  h1, p, #stats, body > a { background:rgba(30,45,25,.82); border-radius:8px; padding:3px 12px; }
   p { margin:4px; max-width:800px; text-align:center; opacity:.85; }
 </style>
 </head>
@@ -25,11 +26,13 @@
 <div class="bar">
   <button id="wave">Start wave (Space)</button>
   <button id="pause">Pause (P)</button>
+  <button id="players"></button>
+  <button id="sound"></button>
   <button id="speed">Speed: 1x</button>
   <button id="reset">Restart from level 1</button>
 </div>
 <p>Pick a defender, then click the paper to place it. Keys 1, 2, 3 pick defenders. Splashing droplets earns paper to buy more. <b>Click a defender you already placed to upgrade it.</b> Every 10th level brings giant bosses, and orange fire warriors burn your defenders. Survive 100 levels! Your progress is saved after each level.</p>
-<p><b>Player 1's gun:</b> A and D to aim, hold W to shoot. &nbsp; <b>Player 2's gun:</b> ← and → to aim, hold ↑ to shoot.</p>
+<p id="controls"><b>Player 1's gun:</b> A and D to aim, hold W to shoot. &nbsp; <span id="p2help"></span></p>
 
 <script>
 const cv = document.getElementById('c'), g = cv.getContext('2d');
@@ -68,6 +71,54 @@ const PLAYERS = [
   { name:'Player 2',     x:CX+90, color:'#8e5bd0', start:0,       left:'ArrowLeft', right:'ArrowRight', fire:'ArrowUp' },
 ];
 const held = new Set();   // keys being held down right now
+
+// remembered choices
+let humans = 2, soundOn = true;
+try {
+  humans = localStorage.getItem('swanPlayers') === '1' ? 1 : 2;
+  soundOn = localStorage.getItem('swanSound') !== 'off';
+} catch (e) {}
+function remember(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+
+// ---------- sounds (made by the computer, no sound files needed) ----------
+let audio = null;
+const lastPlayed = {};
+function wakeAudio() {   // browsers only allow sound after a click or key press
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === 'suspended') audio.resume();
+  } catch (e) {}
+}
+addEventListener('pointerdown', wakeAudio);
+addEventListener('keydown', wakeAudio);
+
+function noise(seconds, filterType, from, to, volume, crackle) {
+  const rate = audio.sampleRate, buffer = audio.createBuffer(1, rate * seconds, rate), data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++)
+    data[i] = (Math.random() * 2 - 1) * (crackle && Math.random() > .25 ? .15 : 1);
+  const source = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain();
+  const now = audio.currentTime;
+  source.buffer = buffer;
+  filter.type = filterType;
+  filter.frequency.setValueAtTime(from, now);
+  filter.frequency.exponentialRampToValueAtTime(to, now + seconds);
+  gain.gain.setValueAtTime(volume, now);
+  gain.gain.exponentialRampToValueAtTime(.001, now + seconds);
+  source.connect(filter).connect(gain).connect(audio.destination);
+  source.start();
+}
+
+function deathSound(type) {
+  if (!soundOn || !audio || audio.state !== 'running') return;
+  const kind = type === 'fire' ? 'fizzle' : 'splash';
+  if (audio.currentTime - (lastPlayed[kind] || 0) < .07) return;   // don't pile up too many at once
+  lastPlayed[kind] = audio.currentTime;
+  if (kind === 'fizzle') noise(.5, 'highpass', 2500, 6000, .18, true);
+  else {
+    const big = type === 'boss' || type === 'big';
+    noise(big ? .6 : .25, 'lowpass', big ? 1200 : 2800, 200, big ? .5 : .25);
+  }
+}
 
 let s, choice = 'shooter', mouse = null, selected = null, speed = 1;
 const SAVE = 'swanDefenseSave';
@@ -155,7 +206,7 @@ function hurt(d, amount) {
   if (d.hp <= 0) return;
   d.hp -= amount;
   splash(d.x, d.y, 3);
-  if (d.hp <= 0) { s.paper += d.reward; splash(d.x, d.y, 12); }
+  if (d.hp <= 0) { deathSound(d.type); s.paper += d.reward; splash(d.x, d.y, 12); }
 }
 
 function splash(x, y, n) {
@@ -170,15 +221,32 @@ function update(dt) {
   s.zaps = s.zaps.filter(z => z.life > 0);
 
   // players can turn their guns any time, even between waves
-  for (const p of s.guns) {
-    p.angle += ((held.has(p.right) ? 1 : 0) - (held.has(p.left) ? 1 : 0)) * GUN.turn * dt;
+  s.guns.forEach((p, i) => {
     p.wait -= dt;
-  }
+    p.auto = i === 1 && humans === 1;
+    p.name = p.auto ? 'Helper' : PLAYERS[i].name;
+    if (!p.auto) {
+      p.angle += ((held.has(p.right) ? 1 : 0) - (held.has(p.left) ? 1 : 0)) * GUN.turn * dt;
+      return;
+    }
+    // the helper turns toward the warrior closest to the swan
+    let target = null, best = Infinity;
+    for (const d of s.drops) {
+      const far = Math.hypot(d.x - CX, d.y - CY);
+      if (d.hp > 0 && d.x > 0 && d.x < 800 && d.y > 0 && d.y < 600 && far < best) { best = far; target = d; }
+    }
+    p.shoot = false;
+    if (!target) return;
+    const off = Math.atan2(target.y - p.y, target.x - p.x) - p.angle;
+    const turn = Math.atan2(Math.sin(off), Math.cos(off));   // shortest way round
+    p.angle += Math.max(-GUN.turn * dt, Math.min(GUN.turn * dt, turn));
+    p.shoot = Math.abs(turn) < .15;
+  });
   if (s.state !== 'fighting') return;
 
   for (const p of s.guns) {
-    if (p.life <= 0 || !held.has(p.fire) || p.wait > 0) continue;
-    p.wait = GUN.reload;
+    if (p.life <= 0 || !(p.auto ? p.shoot : held.has(p.fire)) || p.wait > 0) continue;
+    p.wait = p.auto ? GUN.reload * 1.5 : GUN.reload;   // the helper shoots a bit slower
     s.shots.push({ x:p.x, y:p.y, angle:p.angle, damage:GUN.damage * (1 + s.wave * 0.04), color:p.color, free:true });
   }
 
@@ -447,6 +515,11 @@ function upgradeUi() {
 }
 
 function ui() {
+  $('players').textContent = humans === 1 ? '1 Player + Helper' : '2 Players';
+  $('sound').textContent = soundOn ? '🔊 Sound on' : '🔇 Sound off';
+  $('p2help').innerHTML = humans === 1
+    ? '<b>Helper:</b> the computer runs the second gun.'
+    : "<b>Player 2's gun:</b> ← and → to aim, hold ↑ to shoot.";
   $('stats').textContent = `🦢 Swan health: ${s.hp}   |   📄 Paper: ${s.paper}   |   💧 Level: ${s.wave} / ${LAST_WAVE}`;
   upgradeUi();
   for (const [key, b] of shopButtons) b.classList.toggle('on', key === choice);
@@ -472,6 +545,8 @@ $('reset').onclick = e => {
   else { b.dataset.sure = 1; b.textContent = 'Click again to erase progress';
          setTimeout(() => { delete b.dataset.sure; b.textContent = 'Restart from level 1'; }, 3000); }
 };
+$('players').onclick = () => { humans = humans === 1 ? 2 : 1; remember('swanPlayers', humans); ui(); };
+$('sound').onclick = () => { soundOn = !soundOn; remember('swanSound', soundOn ? 'on' : 'off'); ui(); };
 $('speed').onclick = () => { speed = speed % 3 + 1; ui(); };
 
 addEventListener('keyup', e => held.delete(e.code));
@@ -496,6 +571,34 @@ function loop(now) {
   draw();
   requestAnimationFrame(loop);
 }
+// ---------- bamboo garden background (drawn here, so no picture file needed) ----------
+function bambooGarden() {
+  let seed = 7;
+  const rand = (a, b) => a + (seed = (seed * 16807) % 2147483647) / 2147483647 * (b - a);
+  let art = '';
+  const stalk = (x, w, color, joint) => {
+    const lean = rand(-40, 40);
+    for (let y = 900; y > -80; y -= 110) {
+      const sx = x + lean * (900 - y) / 900;
+      art += `<rect x="${sx}" y="${y - 106}" width="${w}" height="106" rx="${w / 4}" fill="${color}"/>`;
+      art += `<rect x="${sx - 2}" y="${y - 108}" width="${w + 4}" height="6" rx="3" fill="${joint}"/>`;
+      if (rand(0, 1) < .4) {
+        const side = rand(0, 1) < .5 ? -1 : 1, lx = sx + w / 2, ly = y - 106;
+        for (let i = 0; i < 4; i++)
+          art += `<path d="M0 0 Q35 -14 80 0 Q35 14 0 0Z" fill="${joint}" transform="translate(${lx} ${ly}) scale(${side} 1) rotate(${rand(-35, 40)})"/>`;
+      }
+    }
+  };
+  for (let x = 20; x < 1600; x += 75) stalk(x + rand(-25, 25), rand(10, 16), '#8fae78', '#7c9c66');  // far away
+  for (let x = 40; x < 1600; x += 190) stalk(x + rand(-40, 40), rand(26, 36), '#5f8a3a', '#3f6428'); // close up
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice">
+    <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#dcebc8"/><stop offset="1" stop-color="#9dbb84"/></linearGradient></defs>
+    <rect width="1600" height="900" fill="url(#sky)"/>${art}
+    <path d="M0 830 Q400 790 800 840 T1600 820 V900 H0Z" fill="#5d7a3c"/></svg>`;
+  document.body.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+bambooGarden();
 load();
 requestAnimationFrame(loop);
 </script>
