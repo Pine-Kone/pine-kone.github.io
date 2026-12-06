@@ -7,97 +7,142 @@
 <style>
   body { margin:0; background:#3b2f2a; color:#fff8e7; font:15px system-ui,sans-serif; display:flex; flex-direction:column; align-items:center; padding:8px; min-height:100vh; box-sizing:border-box; background-attachment:fixed; background-size:cover; background-position:center bottom; }
   h1 { margin:4px 0; font-size:22px; }
-  .bar { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; align-items:center; margin:6px 0; }
-  button { font:inherit; padding:7px 12px; border:2px solid #8a7660; border-radius:8px; background:#fff8e7; color:#3b2f2a; cursor:pointer; }
+  h1, #stats, body > a, .panel, #help, #selected { background:rgba(30,45,25,.86); border-radius:8px; padding:4px 12px; }
+  .bar { display:flex; flex-wrap:wrap; gap:6px; justify-content:center; align-items:center; margin:5px 0; }
+  button { font:inherit; padding:6px 10px; border:2px solid #8a7660; border-radius:8px; background:#fff8e7; color:#3b2f2a; cursor:pointer; }
   button.on { background:#ffd45e; border-color:#d9731a; }
   button:disabled { opacity:.45; cursor:default; }
-  canvas { width:min(100%, 800px, 112vh); aspect-ratio:4/3; border-radius:10px; touch-action:none; cursor:crosshair; }
-  h1, p, #stats, body > a { background:rgba(30,45,25,.82); border-radius:8px; padding:3px 12px; }
-  p { margin:4px; max-width:800px; text-align:center; opacity:.85; }
+  #layout { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; align-items:flex-start; width:100%; }
+  #main { display:flex; flex-direction:column; align-items:center; width:min(100%, 800px, 100vh); }
+  canvas#c { width:100%; aspect-ratio:4/3; border-radius:10px; touch-action:none; cursor:crosshair; }
+  aside { width:min(100%, 290px); display:flex; flex-direction:column; gap:8px; }
+  summary { cursor:pointer; font-weight:bold; padding:3px 0; }
+  .panel button { display:block; width:100%; text-align:left; margin:3px 0; font-size:13px; }
+  .panel div { font-size:13px; margin:2px 0; }
+  #selected { min-height:38px; text-align:center; }
+  #help { max-width:800px; text-align:center; margin:4px; }
+  #codex { position:fixed; inset:0; background:rgba(20,15,10,.8); display:none; justify-content:center; align-items:center; z-index:5; }
+  #book { background:#f3e9d2; color:#3b2f2a; width:min(94vw, 720px); max-height:88vh; overflow:auto; border-radius:12px; padding:16px 20px; }
+  .entry { display:flex; gap:12px; align-items:center; border-top:1px solid #cbb994; padding:8px 0; }
+  .entry canvas { flex:none; width:96px; height:96px; background:#fffaf0; border-radius:8px; }
+  .entry h4 { margin:0 0 3px; }
+  .entry p { margin:0; }
+  .locked { opacity:.5; }
 </style>
 </head>
 <body>
 <a href="/hobby/" style="color:inherit">&larr; Back to Hobbies</a>
 <h1>Paper Swan Defense</h1>
 <div class="bar" id="stats"></div>
-<canvas id="c" width="800" height="600" aria-label="Game board"></canvas>
-<div class="bar" id="shop"></div>
-<div class="bar" id="upgrades" style="min-height:42px"></div>
-<div class="bar">
-  <button id="wave">Start wave (Space)</button>
-  <button id="pause">Pause (P)</button>
-  <button id="players"></button>
-  <button id="sound"></button>
-  <button id="speed">Speed: 1x</button>
-  <button id="reset">Restart from level 1</button>
+<div id="layout">
+  <div id="main">
+    <canvas id="c" width="800" height="600" aria-label="Game board"></canvas>
+    <div class="bar" id="shop"></div>
+    <div class="bar" id="selected"></div>
+    <div class="bar">
+      <button data-act="wave" id="wave">Send wave (Space)</button>
+      <button data-act="pause" id="pause"></button>
+      <button data-act="speed" id="speed"></button>
+      <button data-act="sound" id="sound"></button>
+      <button data-act="codex">📖 Codex</button>
+      <button data-act="reset" id="reset">Restart from level 1</button>
+    </div>
+    <div class="bar">
+      <button data-act="players" id="players"></button>
+      <button data-act="helper" id="helper"></button>
+      <button data-act="mode" id="mode"></button>
+      <span class="bar" id="movers"></span>
+    </div>
+  </div>
+  <aside>
+    <details class="panel" open><summary>🏆 Top defenders (click to find)</summary><div id="leaders"></div></details>
+    <details class="panel"><summary>📊 All stats</summary><div id="totals"></div></details>
+  </aside>
 </div>
-<p>Pick a defender, then click the paper to place it. Keys 1, 2, 3 pick defenders. Splashing droplets earns paper to buy more. <b>Click a defender you already placed to upgrade it.</b> Every 10th level brings giant bosses, and orange fire warriors burn your defenders. Survive 100 levels! Your progress is saved after each level.</p>
-<p id="controls"><b>Player 1's gun:</b> A and D to aim, hold W to shoot. &nbsp; <span id="p2help"></span></p>
+<div id="help">Space sends a wave, and pressing it again sends more at once. Water makes towers soggy, fire burns them, and burns stay until you repair them. Open the 📖 Codex for the story and controls.</div>
+<div id="codex"><div id="book" role="dialog" aria-label="Codex"></div></div>
 
 <script>
-const cv = document.getElementById('c'), g = cv.getContext('2d');
+const cv = document.getElementById('c');
+let g = cv.getContext('2d');
+const $ = id => document.getElementById(id);
 const CX = 400, CY = 300, LAST_WAVE = 100;
 
-// Tweak these numbers to change the game!
+// ============ numbers you can tweak ============
+const TOUGHER = 0.06, FIRE_BURN = 15, SOGGY = 0.8, DOUSE_CHANCE = 0.4;
+const waveSize = w => Math.min(8 + w * 4, 70);
+
 const TOWERS = {
-  shooter: { name:'Paper Shooter', cost:50,  range:140, damage:10, reload:0.6, color:'#e8574a' },
-  sword:   { name:'Paper Sword',   cost:70,  range:60,  damage:22, reload:0.5, color:'#4a7fe8' },
-  katana:  { name:'Paper Katana',  cost:120, range:80,  damage:35, reload:1.0, color:'#5a9e4b' },
+  shooter:  { name:'Paper Shooter',     family:'shooter', cost:50,  value:50,  range:140, damage:8,  reload:0.6,  color:'#e8574a' },
+  cannon:   { name:'Paper Cannon',      family:'shooter', cost:80,  value:130, range:155, damage:26, reload:1.0,  color:'#b8433a', blast:65 },
+  machine:  { name:'Paper Machine Gun', family:'shooter', cost:150, value:280, range:165, damage:7,  reload:0.12, color:'#8e2f2a' },
+  sword:    { name:'Paper Sword',       family:'sword',   cost:70,  value:70,  range:60,  damage:22, reload:0.5,  color:'#4a7fe8' },
+  electric: { name:'Electric Sword',    family:'sword',   cost:100, value:170, range:70,  damage:30, reload:0.5,  color:'#e0b400' },
+  water:    { name:'Water Sword',       family:'sword',   cost:100, value:170, range:75,  damage:30, reload:0.5,  color:'#17a5a5' },
+  katana:   { name:'Paper Katana',      family:'katana',  cost:120, value:120, range:80,  damage:35, reload:1.0,  color:'#5a9e4b', blades:1 },
+  katana2:  { name:'Katana (2 blades)', family:'katana',  cost:120, value:240, range:90,  damage:35, reload:1.0,  color:'#43803a', blades:2 },
+  katana3:  { name:'Katana (3 blades)', family:'katana',  cost:200, value:440, range:100, damage:35, reload:1.0,  color:'#2e612a', blades:3 },
 };
+const UPGRADES = { shooter:['cannon'], cannon:['machine'], sword:['electric','water'], katana:['katana2'], katana2:['katana3'] };
+const BASIC = ['shooter','sword','katana'];
+
 const DROPS = {
-  small: { hp:20,  speed:45, size:11, reward:8,  bite:1 },
-  fast:  { hp:15,  speed:85, size:9,  reward:10, bite:1 },
-  big:   { hp:90,  speed:28, size:19, reward:25, bite:3 },
-  boss:  { hp:700, speed:18, size:36, reward:150, bite:10 },
-  fire:  { hp:45,  speed:40, size:13, reward:15, bite:2 },
-};
-// How much each level makes the warriors tougher
-const TOUGHER = 0.06, FIRE_BURN = 15;
-
-// Upgrades: what each defender can fold into next
-const UPGRADES = {
-  shooter:  [{ to:'cannon',   cost:80,  set:{ name:'Paper Cannon', damage:35, reload:1.0, range:155, blast:45 } }],
-  cannon:   [{ to:'machine',  cost:150, set:{ name:'Paper Machine Gun', damage:12, reload:0.12, range:165, blast:0 } }],
-  sword:    [{ to:'electric', cost:100, set:{ name:'Electric Sword', damage:30, range:70, color:'#e0b400' } },
-             { to:'water',    cost:100, set:{ name:'Water Sword', damage:30, range:75, color:'#17a5a5' } }],
-  katana:   [{ to:'katana2',  cost:120, set:{ name:'Katana (2 blades)', blades:2, range:90 } }],
-  katana2:  [{ to:'katana3',  cost:200, set:{ name:'Katana (3 blades)', blades:3, range:100 } }],
+  small:    { name:'Droplet Warrior', hp:20,  speed:45, size:11, reward:8,   bite:1 },
+  fast:     { name:'Swift Drop',      hp:15,  speed:85, size:9,  reward:10,  bite:1 },
+  big:      { name:'Heavy Drop',      hp:90,  speed:28, size:19, reward:25,  bite:3 },
+  fire:     { name:'Fire Warrior',    hp:45,  speed:40, size:13, reward:15,  bite:2,  fire:true },
+  boss:     { name:'Tide Giant',      hp:700, speed:18, size:36, reward:150, bite:10, boss:true, child:'fast' },
+  fireboss: { name:'Inferno Giant',   hp:700, speed:18, size:36, reward:150, bite:10, boss:true, fire:true, child:'spark' },
+  spark:    { name:'Swift Spark',     hp:15,  speed:85, size:9,  reward:5,   bite:1,  fire:true },
 };
 
-// The paper guns that people control
+const SWAN = [
+  { name:'Paper',    hp:20, cost:0,    color:'#ffffff', shade:'#dfe6ee' },
+  { name:'Aluminum', hp:30, cost:200,  color:'#d5dbe0', shade:'#a9b3bc' },
+  { name:'Steel',    hp:45, cost:450,  color:'#8a98a8', shade:'#5f6d7d' },
+  { name:'Titanium', hp:65, cost:900,  color:'#b9b2c9', shade:'#837b99' },
+  { name:'Uranium',  hp:90, cost:1800, color:'#9be84a', shade:'#4f9a24' },
+];
+const URANIUM_GLOW = { radius:95, damage:6 };   // damage per second
+const REGEN = [
+  { heal:0 }, { heal:3, every:5, cost:150 }, { heal:4, every:3, cost:400 }, { heal:6, every:1, cost:900 },
+];
+
 const GUN = { damage:10, reload:0.3, turn:3.2, speed:520 };
 const PLAYERS = [
-  { name:'Player 1', x:CX-90, color:'#f29a2e', start:Math.PI, left:'KeyA', right:'KeyD', fire:'KeyW' },
-  { name:'Player 2',     x:CX+90, color:'#8e5bd0', start:0,       left:'ArrowLeft', right:'ArrowRight', fire:'ArrowUp' },
+  { name:'Player 1', x:CX-90, color:'#f29a2e', angle:Math.PI, left:'KeyA', right:'KeyD', fire:'KeyW' },
+  { name:'Player 2', x:CX+90, color:'#8e5bd0', angle:0, left:'ArrowLeft', right:'ArrowRight', fire:'ArrowUp' },
 ];
-const held = new Set();   // keys being held down right now
+const HELPERS = {
+  helpful:  { name:'Helpful',  wobble:0,    damage:1,   slow:1.5 },
+  sidekick: { name:'Sidekick', wobble:0.45, damage:1,   slow:1.5 },
+  clumsy:   { name:'Clumsy',   wobble:0.8,  damage:0.5, slow:2.2 },
+};
+const PLAYER_MODES = { solo:'1 Player', two:'2 Players', helper:'1 Player + Helper' };
 
-// remembered choices
-let humans = 2, soundOn = true;
-try {
-  humans = localStorage.getItem('swanPlayers') === '1' ? 1 : 2;
-  soundOn = localStorage.getItem('swanSound') !== 'off';
-} catch (e) {}
-function remember(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+// ============ saved choices ============
+function recall(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; } }
+function remember(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {} }
+const SAVE = 'swanDefenseSave';
+const opts = Object.assign({ players: recall('swanPlayers', 2) == 1 ? 'helper' : 'two', helper:'helpful', custom:false, sound:true }, recall('swanOptions', {}));
+let found = recall('swanCodex', []);
 
-// ---------- sounds (made by the computer, no sound files needed) ----------
+let s, choice = 'shooter', mouse = null, selected = null, moving = null, speed = 1, codexOpen = false, flash = 0;
+const held = new Set();
+
+// ============ sounds ============
 let audio = null;
 const lastPlayed = {};
-function wakeAudio() {   // browsers only allow sound after a click or key press
+function wakeAudio() {
   try {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
     if (audio.state === 'suspended') audio.resume();
   } catch (e) {}
 }
-addEventListener('pointerdown', wakeAudio);
-addEventListener('keydown', wakeAudio);
-
 function noise(seconds, filterType, from, to, volume, crackle) {
   const rate = audio.sampleRate, buffer = audio.createBuffer(1, rate * seconds, rate), data = buffer.getChannelData(0);
-  for (let i = 0; i < data.length; i++)
-    data[i] = (Math.random() * 2 - 1) * (crackle && Math.random() > .25 ? .15 : 1);
-  const source = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain();
-  const now = audio.currentTime;
+  for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (crackle && Math.random() > .25 ? .15 : 1);
+  const source = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain(), now = audio.currentTime;
   source.buffer = buffer;
   filter.type = filterType;
   filter.frequency.setValueAtTime(from, now);
@@ -107,129 +152,141 @@ function noise(seconds, filterType, from, to, volume, crackle) {
   source.connect(filter).connect(gain).connect(audio.destination);
   source.start();
 }
-
 function deathSound(type) {
-  if (!soundOn || !audio || audio.state !== 'running') return;
-  const kind = type === 'fire' ? 'fizzle' : 'splash';
-  if (audio.currentTime - (lastPlayed[kind] || 0) < .07) return;   // don't pile up too many at once
+  if (!opts.sound || !audio || audio.state !== 'running') return;
+  const d = DROPS[type], kind = d.fire ? 'fizzle' : 'splash';
+  if (audio.currentTime - (lastPlayed[kind] || 0) < .07) return;
   lastPlayed[kind] = audio.currentTime;
-  if (kind === 'fizzle') noise(.5, 'highpass', 2500, 6000, .18, true);
+  if (d.fire) noise(d.boss ? .9 : .5, 'highpass', 2500, 6000, d.boss ? .35 : .18, true);
   else {
-    const big = type === 'boss' || type === 'big';
+    const big = d.boss || type === 'big';
     noise(big ? .6 : .25, 'lowpass', big ? 1200 : 2800, 200, big ? .5 : .25);
   }
 }
 
-let s, choice = 'shooter', mouse = null, selected = null, speed = 1;
-const SAVE = 'swanDefenseSave';
+// ============ game setup and saving ============
+const blank = () => ({ kills:0, damage:0, byType:{} });
+const newGun = i => ({ ...PLAYERS[i], ...blank(), isGun:true, index:i, y:CY, wait:0, life:100 });
 
 function fresh() {
-  selected = null;
-  s = { hp:20, paper:150, wave:0, towers:[], drops:[], shots:[], splashes:[], zaps:[], queue:[], timer:0, state:'ready', paused:false,
-        guns: PLAYERS.map(p => ({ ...p, y:CY, angle:p.start, wait:0, life:100 })) };
-}
-function reset() {
-  fresh();
-  try { localStorage.removeItem(SAVE); } catch (e) {}
-  ui();
+  selected = null; moving = null;
+  s = { hp:20, paper:150, wave:0, cleared:0, material:0, regen:0, towers:[], drops:[], shots:[], effects:[], splashes:[], queue:[],
+        timer:0, state:'ready', paused:false, guns:[newGun(0), newGun(1)],
+        totals:{ ...blank(), built:0, upgrades:0, repairs:0, lost:0, doused:0, spent:0 } };
 }
 function save() {
-  try { localStorage.setItem(SAVE, JSON.stringify({ hp:s.hp, paper:s.paper, wave:s.wave, towers:s.towers })); } catch (e) {}
+  const { hp, paper, wave, cleared, material, regen, towers, guns, totals } = s;
+  remember(SAVE, { hp, paper, wave, cleared, material, regen, towers, guns, totals });
 }
 function load() {
   fresh();
-  try {
-    const d = JSON.parse(localStorage.getItem(SAVE));
-    if (d) Object.assign(s, d);
-  } catch (e) {}
-  ui();
-}
-
-function startWave() {
-  if (s.state !== 'ready' || s.paused) return;
-  s.wave++;
-  const w = s.wave;
-  s.queue = [];
-  for (let i = 0; i < Math.min(5 + w * 3, 45); i++) {
-    if (w >= 4 && i % 7 === 4) s.queue.push('fire');
-    else if (w >= 5 && i % 6 === 5) s.queue.push('big');
-    else if (w >= 3 && i % 4 === 3) s.queue.push('fast');
-    else s.queue.push('small');
+  const d = recall(SAVE, null);
+  if (d) {
+    // also understands saves from earlier versions of the game
+    const towers = (d.towers || []).map(t => ({ type:t.type, x:t.x, y:t.y, life:t.life ?? 100, angle:t.angle || 0,
+      kills:t.kills || 0, damage:t.byType ? t.damage : 0, byType:t.byType || {}, wait:0, swing:0, soggy:false }));
+    Object.assign(s, d, { towers, cleared:d.cleared ?? d.wave ?? 0, guns:s.guns.map((gun, i) => ({ ...gun, ...(d.guns || [])[i] })),
+      totals:{ ...s.totals, ...d.totals } });
   }
-  // level 10 = 1 boss, level 20 = 2 bosses ... level 100 = 10 bosses
-  if (w % 10 === 0) for (let i = 0; i < w / 10; i++) s.queue.splice(5 + i * 3, 0, 'boss');
-  s.state = 'fighting';
-  s.timer = 0;
-  ui();
+  if (!opts.custom) standardSpots();
+  ui(true);
+}
+function reset() {
+  try { localStorage.removeItem(SAVE); } catch (e) {}
+  load();
+  if (opts.custom) moving = 0;
+  ui(true);
+}
+function standardSpots() { s.guns.forEach((p, i) => { p.x = PLAYERS[i].x; p.y = CY; }); }
+
+const activeGuns = () => opts.players === 'solo' ? [s.guns[0]] : s.guns;
+const calm = () => s.state === 'ready';   // between waves
+const over = () => s.state === 'won' || s.state === 'lost';
+const maxHp = () => SWAN[s.material].hp;
+const gunName = p => p.index === 1 && opts.players === 'helper' ? HELPERS[opts.helper].name + ' helper' : PLAYERS[p.index].name;
+const nameOf = o => o.isGun ? gunName(o) : TOWERS[o.type].name;
+
+// ============ waves ============
+function waveList(w) {
+  const list = [];
+  for (let i = 0; i < waveSize(w); i++) {
+    if (w >= 4 && i % 7 === 4) list.push('fire');
+    else if (w >= 5 && i % 6 === 5) list.push('big');
+    else if (w >= 3 && i % 4 === 3) list.push('fast');
+    else list.push('small');
+  }
+  // boss levels: one more giant each time, alternating water and fire
+  if (w % 10 === 0) for (let i = 0; i < w / 10; i++) list.splice(4 + i * 4, 0, i % 2 ? 'fireboss' : 'boss');
+  return list;
+}
+// you can send the next wave even while one is still attacking
+function startWave() {
+  if (over() || s.paused || codexOpen || s.wave >= LAST_WAVE) return;
+  s.wave++;
+  s.queue.push(...waveList(s.wave).map(type => ({ type, wave:s.wave })));
+  if (s.state === 'ready') { s.state = 'fighting'; s.timer = 0; }
+  moving = null;
+  ui(true);
 }
 
-function spawn(type) {
-  const d = DROPS[type];
-  // pick a random point just outside the edge
+function makeDrop(type, wave, x, y) {
+  const d = DROPS[type], hp = d.hp * (1 + (wave - 1) * TOUGHER);
+  discover(type);
+  return { ...d, type, wave, x, y, hp, max:hp, met:new Set() };
+}
+function spawn({ type, wave }) {
   let x = Math.random() * 800, y = Math.random() * 600;
   const side = Math.floor(Math.random() * 4);
   if (side === 0) y = -30; else if (side === 1) y = 630; else if (side === 2) x = -30; else x = 830;
-  const hp = d.hp * (1 + (s.wave - 1) * TOUGHER);
-  s.drops.push({ ...d, type, x, y, hp, max:hp });
+  s.drops.push(makeDrop(type, wave, x, y));
 }
 
-function canPlace(x, y) {
-  return x > 20 && x < 780 && y > 20 && y < 580 &&
-    Math.hypot(x - CX, y - CY) > 65 &&
-    s.guns.every(p => Math.hypot(x - p.x, y - p.y) > 38) &&
-    s.towers.every(t => Math.hypot(x - t.x, y - t.y) > 38);
-}
+// ============ fighting ============
+function tally(record, type) { record.kills++; record.byType[type] = (record.byType[type] || 0) + 1; }
 
-function upgrade(t, u) {
-  if (s.paused || s.paper < u.cost || !s.towers.includes(t)) return;
-  s.paper -= u.cost;
-  Object.assign(t, u.set, { type:u.to });
-  if (s.state === 'ready') save();
-  ui();
-}
-
-function place(x, y) {
-  const t = TOWERS[choice];
-  if (s.paused || s.state === 'won' || s.state === 'lost') return;
-  // clicking a defender selects it for upgrading
-  const clicked = s.towers.find(o => Math.hypot(x - o.x, y - o.y) < 22);
-  if (clicked) { selected = clicked; ui(); return; }
-  selected = null; ui();
-  if (s.paper < t.cost || !canPlace(x, y)) return;
-  s.paper -= t.cost;
-  s.towers.push({ ...t, type:choice, x, y, wait:0, angle:0, swing:0, life:100, blades:1 });
-  if (s.state === 'ready') save();
-  ui();
-}
-
-function hurt(d, amount) {
+function hurt(d, amount, by) {
   if (d.hp <= 0) return;
+  const dealt = Math.min(d.hp, amount);
   d.hp -= amount;
-  splash(d.x, d.y, 3);
-  if (d.hp <= 0) { deathSound(d.type); s.paper += d.reward; splash(d.x, d.y, 12); }
+  s.totals.damage += dealt;
+  if (by) by.damage += dealt;
+  if (amount > 1) splash(d, 2);
+  if (d.hp > 0) return;
+  s.paper += d.reward;
+  tally(s.totals, d.type);
+  if (by) tally(by, d.type);
+  die(d);
 }
-
-function splash(x, y, n) {
-  for (let i = 0; i < n; i++)
-    s.splashes.push({ x, y, vx:(Math.random()-.5)*160, vy:(Math.random()-.5)*160, life:.4 });
+function die(d) {
+  deathSound(d.type);
+  splash(d, 12);
+  if (d.child)   // giants burst into ten little ones
+    for (let i = 0; i < 10; i++) {
+      const a = i * Math.PI / 5;
+      s.drops.push(makeDrop(d.child, d.wave, d.x + Math.cos(a) * 42, d.y + Math.sin(a) * 42));
+    }
 }
+function splash(d, n) {
+  if (s.splashes.length > 300) return;
+  const color = d.fire ? '#ff8a1a' : d.isPaper ? '#fffdf5' : '#3d9be9';
+  for (let i = 0; i < n; i++) s.splashes.push({ x:d.x, y:d.y, color, vx:(Math.random()-.5)*160, vy:(Math.random()-.5)*160, life:.4 });
+}
+const near = (a, b, r) => Math.hypot(a.x - b.x, a.y - b.y) < r;
 
 function update(dt) {
   for (const p of s.splashes) { p.x += p.vx*dt; p.y += p.vy*dt; p.life -= dt; }
   s.splashes = s.splashes.filter(p => p.life > 0);
-  s.zaps.forEach(z => z.life -= dt);
-  s.zaps = s.zaps.filter(z => z.life > 0);
+  s.effects.forEach(e => e.life -= dt);
+  s.effects = s.effects.filter(e => e.life > 0);
+  flash -= dt;
 
-  // players can turn their guns any time, even between waves
-  s.guns.forEach((p, i) => {
+  activeGuns().forEach(p => {
     p.wait -= dt;
-    p.auto = i === 1 && humans === 1;
-    p.name = p.auto ? 'Helper' : PLAYERS[i].name;
+    p.auto = p.index === 1 && opts.players === 'helper';
     if (!p.auto) {
       p.angle += ((held.has(p.right) ? 1 : 0) - (held.has(p.left) ? 1 : 0)) * GUN.turn * dt;
       return;
     }
-    // the helper turns toward the warrior closest to the swan
     let target = null, best = Infinity;
     for (const d of s.drops) {
       const far = Math.hypot(d.x - CX, d.y - CY);
@@ -237,113 +294,217 @@ function update(dt) {
     }
     p.shoot = false;
     if (!target) return;
-    const off = Math.atan2(target.y - p.y, target.x - p.x) - p.angle;
-    const turn = Math.atan2(Math.sin(off), Math.cos(off));   // shortest way round
+    // weaker helpers wobble, and wobble less as the target gets closer
+    const style = HELPERS[opts.helper], distance = Math.hypot(target.x - p.x, target.y - p.y);
+    p.phase = (p.phase || 0) + dt * 2.3;
+    const miss = style.wobble * Math.sin(p.phase) * Math.min(1, Math.max(0, distance - 60) / 250);
+    const off = Math.atan2(target.y - p.y, target.x - p.x) + miss - p.angle;
+    const turn = Math.atan2(Math.sin(off), Math.cos(off));
     p.angle += Math.max(-GUN.turn * dt, Math.min(GUN.turn * dt, turn));
     p.shoot = Math.abs(turn) < .15;
   });
   if (s.state !== 'fighting') return;
 
-  for (const p of s.guns) {
+  for (const p of activeGuns()) {
     if (p.life <= 0 || !(p.auto ? p.shoot : held.has(p.fire)) || p.wait > 0) continue;
-    p.wait = p.auto ? GUN.reload * 1.5 : GUN.reload;   // the helper shoots a bit slower
-    s.shots.push({ x:p.x, y:p.y, angle:p.angle, damage:GUN.damage * (1 + s.wave * 0.04), color:p.color, free:true });
+    const style = p.auto ? HELPERS[opts.helper] : { damage:1, slow:1 };
+    p.wait = GUN.reload * style.slow;
+    s.shots.push({ x:p.x, y:p.y, angle:p.angle, damage:GUN.damage * style.damage * (1 + s.wave * 0.04), color:p.color, free:true, by:p });
   }
 
   s.timer -= dt;
   if (s.queue.length && s.timer <= 0) {
     spawn(s.queue.shift());
-    s.timer = Math.max(0.4, 1.2 - s.wave * 0.08);
+    s.timer = Math.max(0.25, 1.1 - s.wave * 0.08);
   }
 
-  const defenders = [...s.towers, ...s.guns.filter(p => p.life > 0)];
+  const defenders = [...s.towers, ...activeGuns()].filter(o => o.life > 0);
   for (const d of s.drops) {
     if (d.hp <= 0) continue;
-    if (Math.hypot(CX - d.x, CY - d.y) < 34 + d.size) { s.hp -= d.bite; splash(d.x, d.y, 10); d.hp = 0; continue; }
+    if (Math.hypot(CX - d.x, CY - d.y) < 34 + d.size) { s.hp -= d.bite; splash(d, 10); d.hp = 0; continue; }
+    if (s.material === 4 && Math.hypot(CX - d.x, CY - d.y) < URANIUM_GLOW.radius + d.size) {
+      hurt(d, URANIUM_GLOW.damage * dt);
+      if (d.hp <= 0) continue;
+    }
     let goal = { x:CX, y:CY };
-    if (d.type === 'fire') {
-      // fire warriors go after any defender nearby, and stop to burn it
+    if (d.fire) {   // fire goes after defenders
       let best = 160;
       for (const o of defenders) {
         const far = Math.hypot(o.x - d.x, o.y - d.y);
         if (o.life > 0 && far < best) { best = far; goal = o; }
       }
-      if (goal.life > 0 && best < d.size + 20) { goal.life -= FIRE_BURN * dt; continue; }
+      if (goal.life && best < d.size + 20) {
+        goal.life -= FIRE_BURN * (d.boss ? 2 : 1) * dt;
+        if (goal.life <= 0) { goal.life = 0; s.totals.lost++; splash({ x:goal.x, y:goal.y, isPaper:true }, 15); }
+        continue;
+      }
+    } else {        // water soaks any tower it walks over
+      for (const t of s.towers) if (!t.soggy && near(t, d, d.size + 16)) t.soggy = true;
     }
-    const dx = goal.x - d.x, dy = goal.y - d.y, dist = Math.hypot(dx, dy);
+    const dx = goal.x - d.x, dy = goal.y - d.y, dist = Math.hypot(dx, dy) || 1;
     d.x += dx/dist * d.speed * dt;
     d.y += dy/dist * d.speed * dt;
   }
-  s.towers = s.towers.filter(t => { if (t.life > 0) return true; splash(t.x, t.y, 15); return false; });
-  if (selected && selected.life <= 0) selected = null;
+
+  // water and fire that bump into each other might both go out
+  for (const f of s.drops.filter(d => d.fire))
+    for (const w of s.drops.filter(d => !d.fire)) {
+      if (w.hp <= 0 || f.hp <= 0 || f.met.has(w) || !near(f, w, f.size + w.size)) continue;
+      f.met.add(w);   // each pair only gets one chance
+      if (Math.random() > DOUSE_CHANCE) continue;
+      s.totals.doused++;
+      s.effects.push({ kind:'steam', x:(f.x + w.x) / 2, y:(f.y + w.y) / 2, life:.5 });
+      const hits = [[f, f.boss ? w.max : f.hp], [w, w.boss ? f.max : w.hp]];   // giants only lose some health
+      for (const [one, loss] of hits) {
+        one.hp -= loss;
+        if (one.hp <= 0) { s.paper += Math.floor(one.reward / 2); die(one); }
+      }
+    }
+
+  s.towers = s.towers.filter(t => t.life > 0);
+  if (selected && selected !== 'swan' && !selected.isGun && !s.towers.includes(selected)) selected = null;
 
   for (const t of s.towers) {
+    const kind = TOWERS[t.type];
     t.wait -= dt; t.swing -= dt;
-    const inRange = s.drops.filter(d => d.hp > 0 && Math.hypot(d.x-t.x, d.y-t.y) < t.range + d.size);
+    const inRange = s.drops.filter(d => d.hp > 0 && near(d, t, kind.range + d.size));
     if (!inRange.length) continue;
-    // aim at the droplet closest to the swan (water swords go for fire first)
-    const rank = d => Math.hypot(d.x-CX, d.y-CY) - (t.type === 'water' && d.type === 'fire' ? 1000 : 0);
+    const rank = d => Math.hypot(d.x-CX, d.y-CY) - (t.type === 'water' && d.fire ? 1000 : 0);
     inRange.sort((a,b) => rank(a) - rank(b));
     const target = inRange[0];
     t.angle = Math.atan2(target.y - t.y, target.x - t.x);
     if (t.wait > 0) continue;
-    t.wait = t.reload;
-    if (['shooter','cannon','machine'].includes(t.type)) {
-      s.shots.push({ x:t.x, y:t.y, target, damage:t.damage, blast:t.blast, angle:t.angle });
+    t.wait = kind.reload;
+    const power = kind.damage * (t.soggy ? SOGGY : 1);
+    if (kind.family === 'shooter') {
+      s.shots.push({ x:t.x, y:t.y, target, damage:power, blast:kind.blast, angle:t.angle, by:t });
       continue;
     }
     t.swing = 0.2;
-    if (t.type.startsWith('katana')) inRange.forEach(d => hurt(d, t.damage * t.blades));
-    else if (t.type === 'water') hurt(target, target.type === 'fire' ? t.damage * 5 : t.damage);
+    if (kind.family === 'katana') inRange.forEach(d => hurt(d, power * kind.blades, t));
+    else if (t.type === 'water') hurt(target, target.fire ? power * 5 : power, t);
     else {
-      hurt(target, t.damage);
-      if (t.type === 'electric')   // electricity jumps to droplets nearby
-        for (const d of s.drops)
-          if (d !== target && d.hp > 0 && d.type !== 'fire' && Math.hypot(d.x-target.x, d.y-target.y) < 70) {
-            hurt(d, t.damage * 0.6);
-            s.zaps.push({ a:{ x:target.x, y:target.y }, b:{ x:d.x, y:d.y }, life:.15 });
+      hurt(target, power, t);
+      if (t.type === 'electric')
+        for (const d of [...s.drops])
+          if (d !== target && d.hp > 0 && !d.fire && near(d, target, 70)) {
+            hurt(d, power * 0.6, t);
+            s.effects.push({ kind:'zap', x:target.x, y:target.y, x2:d.x, y2:d.y, life:.15 });
           }
     }
   }
 
   for (const b of s.shots) {
-    if (b.free) {   // player bullets fly straight and hit whatever is in the way
+    if (b.free) {
       b.x += Math.cos(b.angle) * GUN.speed * dt;
       b.y += Math.sin(b.angle) * GUN.speed * dt;
-      const hit = s.drops.find(d => d.hp > 0 && Math.hypot(d.x - b.x, d.y - b.y) < d.size + 8);
-      if (hit) { hurt(hit, b.damage); b.done = true; }
+      const hit = s.drops.find(d => d.hp > 0 && near(d, b, d.size + 8));
+      if (hit) { hurt(hit, b.damage, b.by); b.done = true; }
       else if (b.x < -40 || b.x > 840 || b.y < -40 || b.y > 640) b.done = true;
       continue;
     }
-    if (b.target.hp <= 0) { b.done = true; continue; }
+    if (b.target.hp <= 0 && !b.blast) { b.done = true; continue; }
     const dx = b.target.x - b.x, dy = b.target.y - b.y, dist = Math.hypot(dx, dy), step = 420 * dt;
     b.angle = Math.atan2(dy, dx);
     if (dist <= step + b.target.size) {
-      hurt(b.target, b.damage); b.done = true;
-      if (b.blast) {   // cannon balls burst
-        splash(b.target.x, b.target.y, 12);
-        for (const d of s.drops)
-          if (d !== b.target && Math.hypot(d.x-b.target.x, d.y-b.target.y) < b.blast) hurt(d, b.damage * 0.5);
+      b.done = true;
+      const spot = { x:b.target.x, y:b.target.y };
+      const caught = b.blast ? s.drops.filter(d => d !== b.target && d.hp > 0 && near(d, spot, b.blast + d.size)) : [];
+      hurt(b.target, b.damage, b.by);
+      if (b.blast) {   // cannon balls burst and hit everything around
+        s.effects.push({ kind:'boom', ...spot, r:b.blast, life:.25 });
+        caught.forEach(d => hurt(d, b.damage * 0.6, b.by));
       }
-    }
-    else { b.x += dx/dist*step; b.y += dy/dist*step; }
+    } else { b.x += dx/dist*step; b.y += dy/dist*step; }
   }
   s.shots = s.shots.filter(b => !b.done);
   s.drops = s.drops.filter(d => d.hp > 0);
 
-  if (s.hp <= 0) { s.hp = 0; s.state = 'lost'; selected = null; }
-  else if (!s.queue.length && !s.drops.length) {
-    s.shots = [];
-    // between levels: defenders are repaired and lost paper guns are refolded
-    [...s.towers, ...s.guns].forEach(o => o.life = 100);
-    if (s.wave % 10 === 0) s.hp = Math.min(20, s.hp + 5);
-    if (s.wave === LAST_WAVE) s.state = 'won';
-    else { s.state = 'ready'; s.paper += 30; save(); }
-  }
-  ui();
+  if (s.hp <= 0) { s.hp = 0; s.state = 'lost'; selected = null; ui(true); }
+  else if (!s.queue.length && !s.drops.length) finishWaves();
 }
 
-// ---------- drawing ----------
+function finishWaves() {
+  s.shots = [];
+  const regen = REGEN[s.regen];
+  while (s.cleared < s.wave) {
+    s.cleared++;
+    s.paper += 30;
+    if (regen.heal && s.cleared % regen.every === 0) s.hp = Math.min(maxHp(), s.hp + regen.heal);
+  }
+  s.towers.forEach(t => t.soggy = false);   // towers dry off, but burns stay until repaired
+  s.state = s.wave >= LAST_WAVE ? 'won' : 'ready';
+  save();
+  ui(true);
+}
+
+// ============ buying, upgrading, repairing ============
+function pay(cost) {
+  if (s.paper < cost || s.paused || over()) return false;
+  s.paper -= cost;
+  s.totals.spent += cost;
+  return true;
+}
+function done() { if (calm()) save(); ui(true); }
+
+const isFree = (x, y, ignore) => x > 20 && x < 780 && y > 20 && y < 580 && Math.hypot(x - CX, y - CY) > 65 &&
+  [...s.towers, ...activeGuns()].every(o => o === ignore || Math.hypot(x - o.x, y - o.y) > 36);
+
+function click(x, y) {
+  if (over() || codexOpen) return;
+  if (moving !== null) {   // placing a player's gun (custom mode)
+    const p = s.guns[moving];
+    if (!isFree(x, y, p)) return;
+    p.x = x; p.y = y;
+    moving = moving === 0 && s.wave === 0 && opts.players !== 'solo' ? 1 : null;
+    done();
+    return;
+  }
+  const point = { x, y };
+  const hit = s.towers.find(o => near(o, point, 22)) || activeGuns().find(o => near(o, point, 22));
+  if (hit) { selected = hit; ui(true); return; }
+  if (Math.hypot(x - CX, y - CY) < 55) { selected = 'swan'; ui(true); return; }
+  selected = null;
+  const kind = TOWERS[choice];
+  if (isFree(x, y) && pay(kind.cost)) {
+    s.towers.push({ ...blank(), type:choice, x, y, wait:0, angle:0, swing:0, life:100, soggy:false });
+    s.totals.built++;
+    discover(choice);
+    done();
+  } else ui(true);
+}
+function upgrade(t, to) {
+  if (!s.towers.includes(t) || !pay(TOWERS[to].cost)) return;
+  t.type = to;
+  s.totals.upgrades++;
+  discover(to);
+  done();
+}
+const repairValue = o => o.isGun ? 150 : TOWERS[o.type].value;
+const repairCost = (o, amount) => Math.max(1, Math.ceil(repairValue(o) * 0.6 * amount / 100));
+function repair(o, amount) {
+  if (!pay(repairCost(o, amount))) return;
+  o.life = Math.min(100, o.life + amount);
+  s.totals.repairs++;
+  done();
+}
+function buyMaterial() {
+  const next = SWAN[s.material + 1];
+  if (!next || !pay(next.cost)) return;
+  s.hp += next.hp - maxHp();
+  s.material++;
+  discover('swan' + s.material);
+  done();
+}
+function buyRegen() {
+  const next = REGEN[s.regen + 1];
+  if (!next || !pay(next.cost)) return;
+  s.regen++;
+  discover('regen');
+  done();
+}
+
+// ============ drawing ============
 function poly(points, fill) {
   g.beginPath();
   points.forEach(([x,y], i) => i ? g.lineTo(x,y) : g.moveTo(x,y));
@@ -351,78 +512,66 @@ function poly(points, fill) {
   g.fillStyle = fill; g.fill();
   g.strokeStyle = 'rgba(60,45,35,.5)'; g.lineWidth = 1.5; g.stroke();
 }
-function circle(x, y, r, fill) {
-  g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = fill; g.fill();
-}
+function circle(x, y, r, fill) { g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = fill; g.fill(); }
+function ring(x, y, r, color, width) { g.beginPath(); g.arc(x, y, r, 0, 7); g.strokeStyle = color; g.lineWidth = width; g.stroke(); }
 
-function drawSwan() {
-  g.save(); g.translate(CX, CY);
-  circle(0, 8, 52, 'rgba(120,90,60,.15)');
-  poly([[-48,2],[-20,26],[22,24],[34,2]], '#ffffff');       // body
-  poly([[-48,2],[-20,26],[-6,8]], '#dfe6ee');               // tail fold
-  poly([[-24,6],[-34,-34],[12,6]], '#f1f4f8');              // wing
-  poly([[20,10],[34,2],[44,-36],[34,-34]], '#e6ecf3');      // neck
-  poly([[44,-36],[34,-34],[38,-44]], '#ffffff');            // head
-  poly([[44,-36],[56,-26],[39,-33]], '#f29a2e');            // beak
+function drawSwan(x, y, level) {
+  const m = SWAN[level];
+  g.save(); g.translate(x, y);
+  circle(0, 8, 52, level === 4 ? 'rgba(140,255,60,.35)' : 'rgba(120,90,60,.15)');
+  poly([[-48,2],[-20,26],[22,24],[34,2]], m.color);
+  poly([[-48,2],[-20,26],[-6,8]], m.shade);
+  poly([[-24,6],[-34,-34],[12,6]], m.color);
+  poly([[20,10],[34,2],[44,-36],[34,-34]], m.shade);
+  poly([[44,-36],[34,-34],[38,-44]], m.color);
+  poly([[44,-36],[56,-26],[39,-33]], '#f29a2e');
   g.restore();
 }
-
-function drawTower(t) {
-  g.save(); g.translate(t.x, t.y);
-  poly([[0,-18],[18,0],[0,18],[-18,0]], t.color);           // folded paper base
-  poly([[0,-18],[18,0],[0,0]], 'rgba(255,255,255,.3)');
-  g.rotate(t.angle + (t.swing > 0 ? (t.swing - .1) * 12 : 0));
-  if (t.type === 'shooter') {
-    poly([[-4,-6],[22,-4],[22,4],[-4,6]], '#fffdf5');
-  } else if (t.type === 'cannon') {
-    poly([[-6,-10],[24,-8],[24,8],[-6,10]], '#555');
-    circle(0, 0, 6, '#222');
-  } else if (t.type === 'machine') {
-    for (const y of [-8,-2,4]) poly([[-4,y],[30,y],[30,y+4],[-4,y+4]], '#fffdf5');
-  } else if (['sword','electric','water'].includes(t.type)) {
-    poly([[4,-8],[9,-8],[9,8],[4,8]], '#8a5a2b');
-    poly([[9,-4],[34,-4],[42,0],[34,4],[9,4]], t.type === 'electric' ? '#ffe94a' : t.type === 'water' ? '#8ef0ee' : '#fffdf5');
-  } else {
-   for (let i = 0; i < t.blades; i++) {
-    g.save(); g.rotate(i * Math.PI * 2 / t.blades);
-    poly([[-2,-3],[12,-3],[12,3],[-2,3]], '#222');
-    g.beginPath(); g.moveTo(12,-3); g.quadraticCurveTo(40,-8,58,-14); g.quadraticCurveTo(40,4,12,3);
-    g.closePath(); g.fillStyle = '#fffdf5'; g.fill(); g.strokeStyle = '#776'; g.stroke();
-    g.restore();
-   }
-  }
-  g.restore();
-  lifeBar(t);
-  if (t === selected) {
-    g.beginPath(); g.arc(t.x, t.y, t.range, 0, 7); g.strokeStyle = '#d9731a'; g.lineWidth = 2; g.stroke();
-  }
-  if (t.type.startsWith('katana') && t.swing > 0) {
-    g.beginPath(); g.arc(t.x, t.y, t.range, 0, 7); g.strokeStyle = '#fff'; g.lineWidth = 6; g.stroke();
-  }
-}
-
 function lifeBar(o) {
   if (o.life >= 100) return;
   g.fillStyle = '#000'; g.fillRect(o.x - 18, o.y - 28, 36, 4);
   g.fillStyle = '#ff7a1a'; g.fillRect(o.x - 18, o.y - 28, 36 * Math.max(0, o.life) / 100, 4);
 }
-
+function drawTower(t) {
+  const kind = TOWERS[t.type];
+  g.save(); g.translate(t.x, t.y);
+  poly([[0,-18],[18,0],[0,18],[-18,0]], kind.color);
+  poly([[0,-18],[18,0],[0,0]], 'rgba(255,255,255,.3)');
+  g.rotate((t.angle || 0) + (t.swing > 0 ? (t.swing - .1) * 12 : 0));
+  if (t.type === 'shooter') poly([[-4,-6],[22,-4],[22,4],[-4,6]], '#fffdf5');
+  else if (t.type === 'cannon') { poly([[-6,-10],[24,-8],[24,8],[-6,10]], '#555'); circle(0, 0, 6, '#222'); }
+  else if (t.type === 'machine') for (const y of [-8,-2,4]) poly([[-4,y],[30,y],[30,y+4],[-4,y+4]], '#fffdf5');
+  else if (kind.family === 'sword') {
+    poly([[4,-8],[9,-8],[9,8],[4,8]], '#8a5a2b');
+    poly([[9,-4],[34,-4],[42,0],[34,4],[9,4]], t.type === 'electric' ? '#ffe94a' : t.type === 'water' ? '#8ef0ee' : '#fffdf5');
+  } else for (let i = 0; i < kind.blades; i++) {
+    g.save(); g.rotate(i * Math.PI * 2 / kind.blades);
+    poly([[-2,-3],[12,-3],[12,3],[-2,3]], '#222');
+    g.beginPath(); g.moveTo(12,-3); g.quadraticCurveTo(40,-8,58,-14); g.quadraticCurveTo(40,4,12,3);
+    g.closePath(); g.fillStyle = '#fffdf5'; g.fill(); g.strokeStyle = '#776'; g.lineWidth = 1.5; g.stroke();
+    g.restore();
+  }
+  g.restore();
+  if (t.soggy) circle(t.x, t.y, 19, 'rgba(60,150,230,.4)');
+  lifeBar(t);
+  if (kind.family === 'katana' && t.swing > 0) ring(t.x, t.y, kind.range, '#fff', 6);
+}
 function drawGun(p) {
-  if (p.life <= 0) return;
-  lifeBar(p);
   g.save(); g.translate(p.x, p.y);
-  // dotted aiming line
+  if (p.life <= 0) {   // burned away: click to rebuild
+    g.globalAlpha = .35; circle(0, 0, 17, '#555'); g.restore(); return;
+  }
   g.setLineDash([4,10]); g.strokeStyle = p.color; g.lineWidth = 2;
   g.beginPath(); g.moveTo(Math.cos(p.angle)*34, Math.sin(p.angle)*34);
   g.lineTo(Math.cos(p.angle)*150, Math.sin(p.angle)*150); g.stroke(); g.setLineDash([]);
   circle(0, 0, 17, p.color);
-  g.fillStyle = '#3b2f2a'; g.textAlign = 'center'; g.font = 'bold 14px system-ui';
-  g.fillText(p.name, 0, 34);
+  g.fillStyle = '#3b2f2a'; g.textAlign = 'center'; g.font = 'bold 13px system-ui';
+  g.fillText(gunName(p), 0, 33);
   g.rotate(p.angle);
-  poly([[0,-5],[30,-5],[30,3],[10,3],[7,13],[0,13]], '#fffdf5');   // folded paper gun
+  poly([[0,-5],[30,-5],[30,3],[10,3],[7,13],[0,13]], '#fffdf5');
   g.restore();
+  lifeBar(p);
 }
-
 function drawDrop(d) {
   const r = d.size;
   g.save(); g.translate(d.x, d.y);
@@ -431,102 +580,269 @@ function drawDrop(d) {
   g.bezierCurveTo(r*.3, -r, r, -r*.6, r, 0);
   g.arc(0, 0, r, 0, Math.PI);
   g.bezierCurveTo(-r, -r*.6, -r*.3, -r, 0, -r*1.7);
-  g.fillStyle = d.type === 'fire' ? '#ff6a1a' : d.type === 'boss' ? '#1d4f9c' : d.type === 'fast' ? '#57d4e8' : '#3d9be9';
-  g.fill(); g.strokeStyle = d.type === 'fire' ? '#9c2a00' : '#17497a'; g.lineWidth = 2; g.stroke();
-  if (d.type === 'fire') circle(0, r*.45, r*.35, '#ffd23f');
-  // angry warrior face + headband
-  g.fillStyle = '#c0392b'; g.fillRect(-r*.85, -r*.55, r*1.7, r*.28);
+  g.fillStyle = d.type === 'fireboss' ? '#d4380d' : d.fire ? '#ff6a1a' : d.type === 'boss' ? '#1d4f9c' : d.type === 'fast' ? '#57d4e8' : '#3d9be9';
+  g.fill(); g.strokeStyle = d.fire ? '#9c2a00' : '#17497a'; g.lineWidth = 2; g.stroke();
+  if (d.fire) circle(0, r*.45, r*.35, '#ffd23f');
+  g.fillStyle = d.fire ? '#4a1500' : '#c0392b'; g.fillRect(-r*.85, -r*.55, r*1.7, r*.28);
   circle(-r*.35, 0, r*.17, '#102a43'); circle(r*.35, 0, r*.17, '#102a43');
-  circle(-r*.45, r*.4, r*.12, 'rgba(255,255,255,.7)');
+  if (!d.fire) circle(-r*.45, r*.4, r*.12, 'rgba(255,255,255,.7)');
   if (d.hp < d.max) {
     g.fillStyle = '#000'; g.fillRect(-r, -r*1.7-8, r*2, 4);
-    g.fillStyle = '#7ddc55'; g.fillRect(-r, -r*1.7-8, r*2*d.hp/d.max, 4);
+    g.fillStyle = '#7ddc55'; g.fillRect(-r, -r*1.7-8, r*2*Math.max(0, d.hp)/d.max, 4);
   }
   g.restore();
 }
-
 function banner(title, sub) {
   g.fillStyle = 'rgba(40,30,25,.75)'; g.fillRect(0, 230, 800, 140);
   g.fillStyle = '#fff8e7'; g.textAlign = 'center';
   g.font = 'bold 40px system-ui'; g.fillText(title, CX, 292);
   g.font = '20px system-ui'; g.fillText(sub, CX, 335);
 }
-
 function draw() {
   g.fillStyle = '#f3e9d2'; g.fillRect(0, 0, 800, 600);
-  g.strokeStyle = 'rgba(140,110,80,.15)'; g.lineWidth = 2;   // paper creases
+  g.strokeStyle = 'rgba(140,110,80,.15)'; g.lineWidth = 2;
   g.beginPath(); g.moveTo(0,0); g.lineTo(800,600); g.moveTo(800,0); g.lineTo(0,600);
   g.moveTo(CX,0); g.lineTo(CX,600); g.moveTo(0,CY); g.lineTo(800,CY); g.stroke();
 
-  drawSwan();
+  if (s.material === 4) circle(CX, CY, URANIUM_GLOW.radius, 'rgba(140,255,60,.18)');
+  drawSwan(CX, CY, s.material);
   s.towers.forEach(drawTower);
-  s.guns.forEach(drawGun);
+  activeGuns().forEach(drawGun);
   s.drops.forEach(drawDrop);
   for (const b of s.shots) {
+    if (b.blast) { circle(b.x, b.y, 7, '#333'); continue; }
     g.save(); g.translate(b.x, b.y); g.rotate(b.angle);
     poly([[10,0],[-8,-6],[-3,0],[-8,6]], b.color || '#fff');
     g.restore();
   }
-  for (const z of s.zaps) {
-    g.beginPath(); g.moveTo(z.a.x, z.a.y);
-    g.lineTo((z.a.x+z.b.x)/2 + 8, (z.a.y+z.b.y)/2 - 8); g.lineTo(z.b.x, z.b.y);
-    g.strokeStyle = '#e8b800'; g.lineWidth = 3; g.stroke();
+  for (const e of s.effects) {
+    if (e.kind === 'boom') { circle(e.x, e.y, e.r, 'rgba(255,170,40,.35)'); ring(e.x, e.y, e.r, '#e8731a', 3); }
+    else if (e.kind === 'steam') { circle(e.x, e.y, 14, 'rgba(255,255,255,.85)'); circle(e.x+9, e.y-9, 9, 'rgba(210,210,210,.8)'); }
+    else {
+      g.beginPath(); g.moveTo(e.x, e.y); g.lineTo((e.x+e.x2)/2 + 8, (e.y+e.y2)/2 - 8); g.lineTo(e.x2, e.y2);
+      g.strokeStyle = '#e8b800'; g.lineWidth = 3; g.stroke();
+    }
   }
-  for (const p of s.splashes) circle(p.x, p.y, 3, '#3d9be9');
+  for (const p of s.splashes) circle(p.x, p.y, 3, p.color);
 
-  // placement preview
-  if (mouse && !s.towers.some(o => Math.hypot(mouse.x-o.x, mouse.y-o.y) < 22) && (s.state === 'ready' || s.state === 'fighting') && !s.paused) {
-    const t = TOWERS[choice], ok = s.paper >= t.cost && canPlace(mouse.x, mouse.y);
-    circle(mouse.x, mouse.y, t.range, ok ? 'rgba(90,160,70,.18)' : 'rgba(220,60,50,.18)');
-    circle(mouse.x, mouse.y, 16, ok ? t.color : '#999');
+  if (selected) {
+    const o = selected === 'swan' ? { x:CX, y:CY } : selected;
+    ring(o.x, o.y, selected === 'swan' ? 58 : selected.isGun ? 24 : TOWERS[selected.type].range, '#d9731a', 2);
+    if (flash > 0 && Math.floor(flash * 6) % 2) ring(o.x, o.y, 30, '#e0201a', 7);
   }
-
+  if (mouse && !over() && !s.paused) {
+    if (moving !== null) circle(mouse.x, mouse.y, 17, isFree(mouse.x, mouse.y, s.guns[moving]) ? PLAYERS[moving].color : '#999');
+    else if (![...s.towers, ...activeGuns()].some(o => near(o, mouse, 22)) && Math.hypot(mouse.x - CX, mouse.y - CY) > 55) {
+      const kind = TOWERS[choice], ok = s.paper >= kind.cost && isFree(mouse.x, mouse.y);
+      circle(mouse.x, mouse.y, kind.range, ok ? 'rgba(90,160,70,.18)' : 'rgba(220,60,50,.18)');
+      circle(mouse.x, mouse.y, 16, ok ? kind.color : '#999');
+    }
+  }
+  if (moving !== null) {
+    g.fillStyle = '#3b2f2a'; g.textAlign = 'center'; g.font = 'bold 20px system-ui';
+    g.fillText(`Click to place ${gunName(s.guns[moving])}`, CX, 28);
+  }
   if (s.state === 'won') banner('The swan is safe!', 'You beat all 100 levels!');
-  else if (s.state === 'lost') banner('The swan got soggy!', 'Press R to retry this level.');
+  else if (s.state === 'lost') banner('The swan has fallen!', 'Press R to retry from your last save.');
   else if (s.paused) banner('Paused', 'Press P to keep playing.');
 }
 
-// ---------- buttons and input ----------
-const $ = id => document.getElementById(id);
-const shopButtons = Object.entries(TOWERS).map(([key, t], i) => {
-  const b = document.createElement('button');
-  b.textContent = `${i+1}. ${t.name} (${t.cost})`;
-  b.onclick = () => { choice = key; ui(); };
-  $('shop').appendChild(b);
-  return [key, b];
-});
+// ============ the Codex: lore that unlocks as you play ============
+const gunPic = () => drawGun({ ...PLAYERS[0], index:0, x:-12, y:-4, angle:0, life:100 });
+const towerPic = type => () => drawTower({ type, x:-6, y:0, angle:-0.4, swing:0, life:100 });
+const dropPic = type => () => drawDrop({ ...DROPS[type], type, x:0, y:8, size:Math.min(DROPS[type].size * 1.6, 24), hp:1, max:1 });
+const swanPic = level => () => { g.scale(.75, .75); drawSwan(-4, 8, level); };
 
-let shown = '';
-function upgradeUi() {
-  const list = selected ? UPGRADES[selected.type] || [] : [];
-  const key = selected ? [selected.x, selected.y, selected.type, list.map(u => s.paper >= u.cost), s.paused].join() : '';
-  if (key === shown) return;   // only rebuild when something changed
-  shown = key;
-  const box = $('upgrades');
-  box.textContent = !selected ? '' : list.length ? `${selected.name} can fold into:` : `${selected.name} is fully upgraded!`;
-  for (const u of list) {
-    const b = document.createElement('button');
-    b.textContent = `${u.set.name} (${u.cost})`;
-    b.disabled = s.paper < u.cost || s.paused;
-    const t = selected;
-    b.onclick = () => upgrade(t, u);
-    box.appendChild(b);
+const CODEX = [
+  ['The Story', [
+    ['story', 'The Last Fold', swanPic(0), 'Long ago, in the heart of the Bamboo Garden, an old paper master folded one perfect swan and breathed a wish into its creases: "As long as you stand, paper will remember its shape." Every folded thing in the garden lives because of that wish. If the Swan falls, they all go flat and still forever.'],
+    ['why', 'Why They Attack', dropPic('small'), 'The Droplet Clans say the garden belonged to the pond before it belonged to paper. Paper drinks their rain and never gives it back. The Ember Tribes want something else: the wish inside the Swan would burn brighter than any flame ever has. Water and fire hate each other, and still they march on the same swan.'],
+    ['mission', 'Your Mission', gunPic, 'You are a Folder, one of the few who can wield paper that fights. Raise defenders, mend what burns, and hold the garden for one hundred waves. After the hundredth, the old wish becomes permanent, and no storm or spark can undo it.'],
+  ]],
+  ['Folders', [
+    ['player', 'The Folder', gunPic, 'Your paper gun. Player 1 aims with A and D and holds W to shoot. Player 2 aims with the left and right arrows and holds the up arrow. Space sends a wave (press again to send more), P pauses, 1 2 3 pick defenders. Click a defender, a gun or the swan to see what you can do with it. In Custom mode you choose where the guns stand.'],
+    ['friends', 'Helpers', gunPic, 'Helpful never loses its lock. Sidekick aims wide at long range and sharpens up close. Clumsy tries very hard, misses often and hits only half as hard.'],
+  ]],
+  ['Defenders', [
+    ['shooter', 'Paper Shooter', towerPic('shooter'), 'Folded from a single school worksheet. Flicks paper darts from far away.'],
+    ['cannon', 'Paper Cannon', towerPic('cannon'), 'A tightly rolled newspaper. Its wadded shot bursts and hits everything nearby.'],
+    ['machine', 'Paper Machine Gun', towerPic('machine'), 'Three drinking-straw barrels and a phone book of ammunition. Very fast.'],
+    ['sword', 'Paper Sword', towerPic('sword'), 'Pressed under heavy books for a year until it held an edge.'],
+    ['electric', 'Electric Sword', towerPic('electric'), 'Creased with foil. Its spark leaps from one water warrior to the next, but fire ignores it.'],
+    ['water', 'Water Sword', towerPic('water'), 'Waxed paper that has made peace with the pond. It hits flames five times as hard.'],
+    ['katana', 'Paper Katana', towerPic('katana'), 'Folded a thousand times. Cuts every enemy within reach.'],
+    ['katana2', 'Twin Katana', towerPic('katana2'), 'Two blades, twice the cut.'],
+    ['katana3', 'Triple Katana', towerPic('katana3'), 'The master pattern. Three blades turn as one.'],
+  ]],
+  ['The Swan', [
+    ['swan0', 'Paper Swan', swanPic(0), 'The original wish. Delicate: 20 health.'],
+    ['swan1', 'Aluminum Swan', swanPic(1), 'Wrapped in kitchen foil. 30 health.'],
+    ['swan2', 'Steel Swan', swanPic(2), 'Forged around the old creases. 45 health.'],
+    ['swan3', 'Titanium Swan', swanPic(3), 'As light as paper once was, and far stronger. 65 health.'],
+    ['swan4', 'Uranium Swan', swanPic(4), 'It glows. 90 health, and warriors that come close slowly wither in its light.'],
+    ['regen', 'Self-Folding', swanPic(0), 'The swan learns to smooth out its own dents, healing as levels are cleared.'],
+  ]],
+  ['Enemies', [
+    ['small', 'Droplet Warrior', dropPic('small'), 'The rank and file of the Droplet Clans. Walking over a defender leaves it soggy and 20% weaker until the field is clear.'],
+    ['fast', 'Swift Drop', dropPic('fast'), 'A scout born from sideways rain. Quick and slippery.'],
+    ['big', 'Heavy Drop', dropPic('big'), 'A whole puddle in one body. Slow and hard to splash.'],
+    ['fire', 'Fire Warrior', dropPic('fire'), 'An Ember Tribe raider. Goes out of its way to burn defenders. Bumping into water may put both of them out.'],
+    ['boss', 'Tide Giant', dropPic('boss'), 'A general of the Droplet Clans. When it breaks, ten Swift Drops spill out.'],
+    ['fireboss', 'Inferno Giant', dropPic('fireboss'), 'A chief of the Ember Tribes. It burns twice as fast, and bursts into ten sparks.'],
+    ['spark', 'Swift Spark', dropPic('spark'), 'A piece of a broken Inferno Giant, still looking for something to burn.'],
+  ]],
+];
+const ALWAYS = ['story','why','mission','player','friends','swan0'];
+
+function discover(id) {
+  if (found.includes(id)) return;
+  found.push(id);
+  remember('swanCodex', found);
+}
+function openCodex() {
+  codexOpen = true;
+  held.clear();
+  const book = $('book');
+  book.innerHTML = '<button data-act="close" style="float:right">Close ✕</button><h2>📖 The Folder\'s Codex</h2><p>New pages appear as you meet enemies and fold upgrades.</p>';
+  for (const [chapter, entries] of CODEX) {
+    book.insertAdjacentHTML('beforeend', `<h3>${chapter}</h3>`);
+    for (const [id, title, picture, text] of entries) {
+      const open = ALWAYS.includes(id) || found.includes(id);
+      const row = document.createElement('div');
+      row.className = open ? 'entry' : 'entry locked';
+      row.innerHTML = `<canvas width="96" height="96"></canvas><div><h4>${open ? title : '???'}</h4><p>${open ? text : 'Not yet discovered.'}</p></div>`;
+      book.appendChild(row);
+      if (!open) continue;
+      const board = g;
+      g = row.firstChild.getContext('2d');
+      g.translate(48, 48);
+      picture();
+      g = board;
+    }
   }
+  $('codex').style.display = 'flex';
+  book.scrollTop = 0;
+}
+function closeCodex() { codexOpen = false; $('codex').style.display = 'none'; }
+
+// ============ panels and buttons ============
+const shown = {};
+// don't redraw buttons while one is being pressed, or the click gets lost
+let pressing = false;
+addEventListener('pointerdown', e => pressing = !!e.target.closest('button'), true);
+addEventListener('pointerup', () => setTimeout(() => pressing = false), true);
+addEventListener('pointercancel', () => pressing = false, true);
+function fill(id, html) { if (!pressing && shown[id] !== html) { shown[id] = html; $(id).innerHTML = html; } }
+const button = (act, label, cost, extra = '') =>
+  `<button data-act="${act}" ${cost > s.paper || s.paused ? 'disabled' : ''} ${extra}>${label} (${cost})</button>`;
+const breakdown = byType => Object.entries(byType).map(([k, n]) => `${DROPS[k].name}: ${n}`).join(', ') || 'no kills yet';
+const record = o => `${o.kills} kills, ${Math.round(o.damage)} damage`;
+
+function selectionHtml() {
+  if (moving !== null) return 'Click the board to place the gun.';
+  if (!selected) return 'Click a defender, a gun or the swan to see its options.';
+  if (selected === 'swan') {
+    const next = SWAN[s.material + 1], regen = REGEN[s.regen], more = REGEN[s.regen + 1];
+    return `<span><b>${SWAN[s.material].name} Swan</b> · ${regen.heal ? `heals ${regen.heal} every ${regen.every} level(s)` : 'no healing yet'}</span>` +
+      (next ? button('material', `Upgrade to ${next.name}: ${next.hp} health`, next.cost) : '<span>Strongest material!</span>') +
+      (more ? button('regen', `Healing: ${more.heal} every ${more.every} level(s)`, more.cost) : '');
+  }
+  const o = selected, life = Math.ceil(o.life);
+  let html = `<span><b>${nameOf(o)}</b> · health ${life}%${o.soggy ? ' · soggy' : ''} · ${record(o)}<br><small>${breakdown(o.byType)}</small></span>`;
+  if (!o.isGun) for (const to of UPGRADES[o.type] || []) html += button('upgrade', TOWERS[to].name, TOWERS[to].cost, `data-to="${to}"`);
+  if (life < 100) {
+    if (100 - life > 25) html += button('repair', 'Repair 25%', repairCost(o, 25), 'data-amount="25"');
+    html += button('repair', 'Full repair', repairCost(o, 100 - o.life), 'data-amount="100"');
+  }
+  return html;
+}
+function panels() {
+  const everyone = [...s.towers, ...activeGuns()];
+  const top = everyone.map((o, i) => [o, i]).filter(([o]) => o.damage > 0).sort((a, b) => b[0].damage - a[0].damage).slice(0, 5);
+  fill('leaders', top.map(([o, i], rank) => `<button data-act="find" data-i="${i}">${rank + 1}. ${nameOf(o)}<br>${record(o)}</button>`).join('') || '<div>No damage dealt yet.</div>');
+  const t = s.totals;
+  let html = `<div><b>Total kills: ${t.kills}</b></div>` +
+    Object.entries(t.byType).map(([k, n]) => `<div>· ${DROPS[k].name}: ${n}</div>`).join('') +
+    `<div>Damage dealt: ${Math.round(t.damage)}</div><div>Put each other out: ${t.doused} times</div>` +
+    `<div>Built: ${t.built} · Upgrades: ${t.upgrades} · Repairs: ${t.repairs}</div><div>Burned away: ${t.lost} · Paper spent: ${t.spent}</div>`;
+  for (const [family, label] of [['shooter','Shooters'], ['sword','Swords'], ['katana','Katanas']]) {
+    const mine = s.towers.filter(o => TOWERS[o.type].family === family);
+    html += `<div><b>${label} on the board: ${mine.length}</b> (${mine.reduce((n, o) => n + o.kills, 0)} kills)</div>`;
+    for (const [type, kind] of Object.entries(TOWERS)) {
+      const of = mine.filter(o => o.type === type);
+      if (kind.family === family && of.length) html += `<div>· ${kind.name}: ${of.length} (${of.reduce((n, o) => n + o.kills, 0)} kills)</div>`;
+    }
+  }
+  for (const p of activeGuns()) html += `<div><b>${gunName(p)}</b>: ${record(p)}</div>`;
+  fill('totals', html);
+}
+function ui(all) {
+  fill('stats', `🦢 ${SWAN[s.material].name} Swan: ${Math.max(0, Math.ceil(s.hp))} / ${maxHp()} &nbsp;|&nbsp; 📄 Paper: ${s.paper} &nbsp;|&nbsp; 💧 Level: ${s.wave} / ${LAST_WAVE}`);
+  fill('shop', BASIC.map((k, i) => `<button data-act="pick" data-to="${k}" class="${k === choice ? 'on' : ''}">${i+1}. ${TOWERS[k].name} (${TOWERS[k].cost})</button>`).join('') +
+    '<button data-act="swan">🦢 Upgrade swan</button>');
+  // health and stats change constantly, so only redraw that box a couple of times a second
+  if (all) fill('selected', selectionHtml());
+  fill('movers', opts.custom && calm() ? activeGuns().map(p => `<button data-act="move" data-i="${p.index}">Move ${gunName(p)}</button>`).join('') : '');
+  $('wave').disabled = over() || s.paused || s.wave >= LAST_WAVE;
+  fill('pause', s.paused ? 'Resume (P)' : 'Pause (P)');
+  fill('speed', `Speed: ${speed}x`);
+  fill('sound', opts.sound ? '🔊 Sound on' : '🔇 Sound off');
+  fill('players', PLAYER_MODES[opts.players]);
+  fill('helper', `Helper: ${HELPERS[opts.helper].name}`);
+  $('helper').hidden = opts.players !== 'helper';
+  fill('mode', opts.custom ? 'Mode: Custom placement' : 'Mode: Standard');
+  $('mode').disabled = !calm();
+  if (all) panels();
 }
 
-function ui() {
-  $('players').textContent = humans === 1 ? '1 Player + Helper' : '2 Players';
-  $('sound').textContent = soundOn ? '🔊 Sound on' : '🔇 Sound off';
-  $('p2help').innerHTML = humans === 1
-    ? '<b>Helper:</b> the computer runs the second gun.'
-    : "<b>Player 2's gun:</b> ← and → to aim, hold ↑ to shoot.";
-  $('stats').textContent = `🦢 Swan health: ${s.hp}   |   📄 Paper: ${s.paper}   |   💧 Level: ${s.wave} / ${LAST_WAVE}`;
-  upgradeUi();
-  for (const [key, b] of shopButtons) b.classList.toggle('on', key === choice);
-  $('speed').textContent = `Speed: ${speed}x`;
-  $('wave').disabled = s.state !== 'ready' || s.paused;
-  $('pause').textContent = s.paused ? 'Resume (P)' : 'Pause (P)';
-}
+const cycle = (object, now) => { const k = Object.keys(object); return k[(k.indexOf(now) + 1) % k.length]; };
+function saveOptions() { remember('swanOptions', opts); }
+let sure = 0;
+const ACTIONS = {
+  wave: startWave,
+  pause: () => { s.paused = !s.paused; },
+  speed: () => { speed = speed % 3 + 1; },
+  sound: () => { opts.sound = !opts.sound; saveOptions(); },
+  codex: openCodex,
+  close: closeCodex,
+  reset: () => {   // press twice so nobody erases progress by accident
+    const b = $('reset');
+    clearTimeout(sure);
+    if (b.dataset.sure) { reset(); delete b.dataset.sure; b.textContent = 'Restart from level 1'; return; }
+    b.dataset.sure = 1; b.textContent = 'Click again to erase progress';
+    sure = setTimeout(() => { delete b.dataset.sure; b.textContent = 'Restart from level 1'; }, 3000);
+  },
+  players: () => { opts.players = cycle(PLAYER_MODES, opts.players); selected = null; moving = null; saveOptions(); },
+  helper: () => { opts.helper = cycle(HELPERS, opts.helper); saveOptions(); },
+  mode: () => {
+    if (!calm()) return;   // only change between waves
+    opts.custom = !opts.custom;
+    moving = opts.custom ? 0 : null;
+    if (!opts.custom) standardSpots();
+    selected = null; saveOptions();
+  },
+  move: b => { if (calm()) { moving = +b.dataset.i; selected = null; } },
+  pick: b => { choice = b.dataset.to; moving = null; },
+  swan: () => { selected = 'swan'; moving = null; },
+  material: buyMaterial,
+  regen: buyRegen,
+  upgrade: b => upgrade(selected, b.dataset.to),
+  repair: b => repair(selected, Math.min(+b.dataset.amount, 100 - selected.life)),
+  find: b => {
+    const o = [...s.towers, ...activeGuns()][+b.dataset.i];
+    if (!o) return;
+    selected = o; moving = null; flash = 2;
+    cv.scrollIntoView({ block:'nearest', behavior:'smooth' });
+  },
+};
+function act(b) { const run = ACTIONS[b.dataset.act]; run(b); ui(true); }
+addEventListener('pointerdown', wakeAudio);
+addEventListener('click', e => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  act(b);
+  b.blur();
+});
 
 function pos(e) {
   const r = cv.getBoundingClientRect();
@@ -534,44 +850,24 @@ function pos(e) {
 }
 cv.onpointermove = e => mouse = pos(e);
 cv.onpointerleave = () => mouse = null;
-cv.onpointerdown = e => { const p = pos(e); mouse = p; place(p.x, p.y); };
+cv.onpointerdown = e => { const p = pos(e); mouse = p; click(p.x, p.y); };
 
-$('wave').onclick = startWave;
-$('pause').onclick = () => { s.paused = !s.paused; ui(); };
-$('reset').onclick = e => {
-  // press twice so nobody erases their progress by accident
-  const b = e.target;
-  if (b.dataset.sure) { reset(); delete b.dataset.sure; b.textContent = 'Restart from level 1'; }
-  else { b.dataset.sure = 1; b.textContent = 'Click again to erase progress';
-         setTimeout(() => { delete b.dataset.sure; b.textContent = 'Restart from level 1'; }, 3000); }
-};
-$('players').onclick = () => { humans = humans === 1 ? 2 : 1; remember('swanPlayers', humans); ui(); };
-$('sound').onclick = () => { soundOn = !soundOn; remember('swanSound', soundOn ? 'on' : 'off'); ui(); };
-$('speed').onclick = () => { speed = speed % 3 + 1; ui(); };
-
-addEventListener('keyup', e => held.delete(e.code));
-addEventListener('blur', () => held.clear());
 addEventListener('keydown', e => {
+  wakeAudio();
+  if (codexOpen) { if (e.key === 'Escape') closeCodex(); return; }
   held.add(e.code);
-  if (e.code.startsWith('Arrow')) e.preventDefault();   // don't scroll the page
-  const keys = Object.keys(TOWERS);
-  if (keys[e.key - 1]) { choice = keys[e.key - 1]; ui(); }
-  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) startWave(); }
-  if (e.key.toLowerCase() === 'p') $('pause').click();
+  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === 'Space') startWave();
+  if (BASIC[e.key - 1]) choice = BASIC[e.key - 1];
+  if (e.key.toLowerCase() === 'p') s.paused = !s.paused;
   if (e.key.toLowerCase() === 'r' && s.state === 'lost') load();
+  ui(true);
 });
-// stop Space from also "clicking" whichever button has focus
-addEventListener('keyup', e => { if (e.code === 'Space') e.preventDefault(); });
+addEventListener('keyup', e => { held.delete(e.code); if (e.code === 'Space') e.preventDefault(); });
+addEventListener('blur', () => held.clear());
 
-let last = performance.now();
-function loop(now) {
-  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
-  last = now;
-  if (!s.paused) for (let i = 0; i < speed; i++) update(dt);
-  draw();
-  requestAnimationFrame(loop);
-}
-// ---------- bamboo garden background (drawn here, so no picture file needed) ----------
+// ============ bamboo garden background ============
 function bambooGarden() {
   let seed = 7;
   const rand = (a, b) => a + (seed = (seed * 16807) % 2147483647) / 2147483647 * (b - a);
@@ -589,8 +885,8 @@ function bambooGarden() {
       }
     }
   };
-  for (let x = 20; x < 1600; x += 75) stalk(x + rand(-25, 25), rand(10, 16), '#8fae78', '#7c9c66');  // far away
-  for (let x = 40; x < 1600; x += 190) stalk(x + rand(-40, 40), rand(26, 36), '#5f8a3a', '#3f6428'); // close up
+  for (let x = 20; x < 1600; x += 75) stalk(x + rand(-25, 25), rand(10, 16), '#8fae78', '#7c9c66');
+  for (let x = 40; x < 1600; x += 190) stalk(x + rand(-40, 40), rand(26, 36), '#5f8a3a', '#3f6428');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice">
     <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#dcebc8"/><stop offset="1" stop-color="#9dbb84"/></linearGradient></defs>
     <rect width="1600" height="900" fill="url(#sky)"/>${art}
@@ -598,8 +894,22 @@ function bambooGarden() {
   document.body.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
+// ============ main loop ============
+let last = performance.now(), sincePanels = 0;
+function loop(now) {
+  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+  last = now;
+  if (!s.paused && !codexOpen) for (let i = 0; i < speed; i++) update(dt);
+  draw();
+  sincePanels += dt;
+  ui(sincePanels > .5);
+  if (sincePanels > .5) sincePanels = 0;
+  requestAnimationFrame(loop);
+}
 bambooGarden();
 load();
+s.towers.forEach(t => discover(t.type));
+if (opts.custom && s.wave === 0) moving = 0;
 requestAnimationFrame(loop);
 </script>
 </body>
