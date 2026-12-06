@@ -71,6 +71,14 @@ const CX = 400, CY = 300, LAST_WAVE = 100;
 // ============ numbers you can tweak ============
 const TOUGHER = 0.06, FIRE_BURN = 15, SOGGY = 0.8, DOUSE_CHANCE = 0.4;
 const waveSize = w => Math.min(8 + w * 4, 70);
+// after LATE_FROM, warriors also grow tougher by this much again every level
+const LATE_FROM = 35, LATE = 1.02;
+const toughness = w => (1 + (w - 1) * TOUGHER) * Math.pow(LATE, Math.max(0, w - LATE_FROM));
+
+// origami penguins
+const PENGUIN_COSTS = [1000, 1500, 2000];                 // 1st, 2nd, 3rd penguin
+const PENGUIN_LEVELS = [{ radius:45 }, { radius:70, cost:600 }, { radius:95, cost:1000 }];
+const PENGUIN = { speed:75, reload:4, freeze:3, bossFreeze:1 };
 
 const TOWERS = {
   shooter:  { name:'Paper Shooter',     family:'shooter', cost:50,  value:50,  range:140, damage:8,  reload:0.6,  color:'#e8574a' },
@@ -170,13 +178,13 @@ const newGun = i => ({ ...PLAYERS[i], ...blank(), isGun:true, index:i, y:CY, wai
 
 function fresh() {
   selected = null; moving = null;
-  s = { hp:20, paper:150, wave:0, cleared:0, material:0, regen:0, towers:[], drops:[], shots:[], effects:[], splashes:[], queue:[],
+  s = { hp:20, paper:150, wave:0, cleared:0, material:0, regen:0, towers:[], penguins:[], drops:[], shots:[], effects:[], splashes:[], queue:[],
         timer:0, state:'ready', paused:false, guns:[newGun(0), newGun(1)],
-        totals:{ ...blank(), built:0, upgrades:0, repairs:0, lost:0, doused:0, spent:0 } };
+        totals:{ ...blank(), built:0, upgrades:0, repairs:0, lost:0, doused:0, spent:0, frozen:0 } };
 }
 function save() {
-  const { hp, paper, wave, cleared, material, regen, towers, guns, totals } = s;
-  remember(SAVE, { hp, paper, wave, cleared, material, regen, towers, guns, totals });
+  const { hp, paper, wave, cleared, material, regen, towers, guns, totals, penguins } = s;
+  remember(SAVE, { hp, paper, wave, cleared, material, regen, towers, guns, totals, penguins });
 }
 function load() {
   fresh();
@@ -205,6 +213,7 @@ const over = () => s.state === 'won' || s.state === 'lost';
 const maxHp = () => SWAN[s.material].hp;
 const gunName = p => p.index === 1 && opts.players === 'helper' ? HELPERS[opts.helper].name + ' helper' : PLAYERS[p.index].name;
 const nameOf = o => o.isGun ? gunName(o) : TOWERS[o.type].name;
+const isPenguin = o => !!o && o.isPenguin;
 
 // ============ waves ============
 function waveList(w) {
@@ -230,7 +239,7 @@ function startWave() {
 }
 
 function makeDrop(type, wave, x, y) {
-  const d = DROPS[type], hp = d.hp * (1 + (wave - 1) * TOUGHER);
+  const d = DROPS[type], hp = d.hp * toughness(wave);
   discover(type);
   return { ...d, type, wave, x, y, hp, max:hp, met:new Set() };
 }
@@ -312,6 +321,7 @@ function update(dt) {
     s.shots.push({ x:p.x, y:p.y, angle:p.angle, damage:GUN.damage * style.damage * (1 + s.wave * 0.04), color:p.color, free:true, by:p });
   }
 
+  movePenguins(dt);
   s.timer -= dt;
   if (s.queue.length && s.timer <= 0) {
     spawn(s.queue.shift());
@@ -326,6 +336,7 @@ function update(dt) {
       hurt(d, URANIUM_GLOW.damage * dt);
       if (d.hp <= 0) continue;
     }
+    if (d.frozen > 0) { d.frozen -= dt; continue; }   // frozen solid: no moving or burning
     let goal = { x:CX, y:CY };
     if (d.fire) {   // fire goes after defenders
       let best = 160;
@@ -362,7 +373,7 @@ function update(dt) {
     }
 
   s.towers = s.towers.filter(t => t.life > 0);
-  if (selected && selected !== 'swan' && !selected.isGun && !s.towers.includes(selected)) selected = null;
+  if (selected && selected !== 'swan' && !selected.isGun && !selected.isPenguin && !s.towers.includes(selected)) selected = null;
 
   for (const t of s.towers) {
     const kind = TOWERS[t.type];
@@ -461,6 +472,8 @@ function click(x, y) {
     return;
   }
   const point = { x, y };
+  const bird = s.penguins.find(o => near(o, point, 22));
+  if (bird) { selected = bird; ui(true); return; }
   const hit = s.towers.find(o => near(o, point, 22)) || activeGuns().find(o => near(o, point, 22));
   if (hit) { selected = hit; ui(true); return; }
   if (Math.hypot(x - CX, y - CY) < 55) { selected = 'swan'; ui(true); return; }
@@ -488,6 +501,56 @@ function repair(o, amount) {
   s.totals.repairs++;
   done();
 }
+function buyPenguin() {
+  const n = s.penguins.length;
+  if (n >= PENGUIN_COSTS.length || !pay(PENGUIN_COSTS[n])) return;
+  const p = { isPenguin:true, number:n + 1, level:0, x:CX + (n - 1) * 60, y:CY + 85, wait:0, froze:0 };
+  s.penguins.push(p);
+  selected = p;
+  discover('penguin');
+  done();
+}
+function upgradePenguin(p) {
+  const next = PENGUIN_LEVELS[p.level + 1];
+  if (!next || !pay(next.cost)) return;
+  p.level++;
+  s.totals.upgrades++;
+  discover('penguin' + p.level);
+  done();
+}
+function movePenguins(dt) {
+  const claimed = new Set();
+  for (const p of s.penguins) {
+    p.wait -= dt;
+    const radius = PENGUIN_LEVELS[p.level].radius;
+    const awake = s.drops.filter(d => d.hp > 0 && !(d.frozen > 0) && d.x > 0 && d.x < 800 && d.y > 0 && d.y < 600);
+    let target = null, best = Infinity;
+    for (const d of awake) {
+      const far = Math.hypot(d.x - p.x, d.y - p.y) + (claimed.has(d) ? 250 : 0);   // spread out
+      if (far < best) { best = far; target = d; }
+    }
+    let goal = target;
+    if (target) claimed.add(target);
+    else {   // nothing to chase, so wander
+      if (!p.stroll || near(p, p.stroll, 6)) p.stroll = { x:80 + Math.random() * 640, y:60 + Math.random() * 480 };
+      goal = p.stroll;
+    }
+    const dx = goal.x - p.x, dy = goal.y - p.y, dist = Math.hypot(dx, dy) || 1;
+    if (!target || dist > radius * 0.6) {
+      const step = Math.min(dist, PENGUIN.speed * (target ? 1 : 0.5) * dt);
+      p.x += dx / dist * step;
+      p.y += dy / dist * step;
+    }
+    const caught = awake.filter(d => near(d, p, radius + d.size));
+    if (p.wait > 0 || !caught.length) continue;
+    p.wait = PENGUIN.reload;
+    for (const d of caught) d.frozen = d.boss ? PENGUIN.bossFreeze : PENGUIN.freeze;
+    p.froze += caught.length;
+    s.totals.frozen += caught.length;
+    s.effects.push({ kind:'frost', x:p.x, y:p.y, r:radius, life:.4 });
+  }
+}
+
 function buyMaterial() {
   const next = SWAN[s.material + 1];
   if (!next || !pay(next.cost)) return;
@@ -556,6 +619,20 @@ function drawTower(t) {
   lifeBar(t);
   if (kind.family === 'katana' && t.swing > 0) ring(t.x, t.y, kind.range, '#fff', 6);
 }
+function drawPenguin(p) {
+  g.save(); g.translate(p.x, p.y);
+  g.rotate(Math.sin(p.x / 6 + p.y / 6) * 0.15);                        // waddle
+  poly([[0,-22],[13,-8],[15,14],[0,20],[-15,14],[-13,-8]], '#2f3b4c');  // body
+  poly([[0,-8],[8,2],[8,14],[0,18],[-8,14],[-8,2]], '#ffffff');         // tummy
+  poly([[-13,-4],[-23,10],[-13,8]], '#46566d');                         // wings
+  poly([[13,-4],[23,10],[13,8]], '#46566d');
+  circle(-5, -11, 2.5, '#fff'); circle(5, -11, 2.5, '#fff');
+  poly([[-4,-7],[4,-7],[0,-1]], '#f29a2e');                             // beak
+  poly([[-11,18],[-3,19],[-9,24]], '#f29a2e'); poly([[11,18],[3,19],[9,24]], '#f29a2e');
+  for (let i = 0; i < p.level; i++) circle(-4 + i * 8, -27, 3, '#7fd8ff');   // upgrade dots
+  g.restore();
+}
+
 function drawGun(p) {
   g.save(); g.translate(p.x, p.y);
   if (p.life <= 0) {   // burned away: click to rebuild
@@ -590,6 +667,7 @@ function drawDrop(d) {
     g.fillStyle = '#000'; g.fillRect(-r, -r*1.7-8, r*2, 4);
     g.fillStyle = '#7ddc55'; g.fillRect(-r, -r*1.7-8, r*2*Math.max(0, d.hp)/d.max, 4);
   }
+  if (d.frozen > 0) poly([[0,-r*1.8],[r*1.2,-r*.5],[r*1.1,r*.9],[0,r*1.3],[-r*1.1,r*.9],[-r*1.2,-r*.5]], 'rgba(170,230,255,.6)');
   g.restore();
 }
 function banner(title, sub) {
@@ -609,6 +687,7 @@ function draw() {
   s.towers.forEach(drawTower);
   activeGuns().forEach(drawGun);
   s.drops.forEach(drawDrop);
+  s.penguins.forEach(drawPenguin);
   for (const b of s.shots) {
     if (b.blast) { circle(b.x, b.y, 7, '#333'); continue; }
     g.save(); g.translate(b.x, b.y); g.rotate(b.angle);
@@ -617,6 +696,7 @@ function draw() {
   }
   for (const e of s.effects) {
     if (e.kind === 'boom') { circle(e.x, e.y, e.r, 'rgba(255,170,40,.35)'); ring(e.x, e.y, e.r, '#e8731a', 3); }
+    else if (e.kind === 'frost') { circle(e.x, e.y, e.r, 'rgba(150,220,255,.35)'); ring(e.x, e.y, e.r, '#5cc4f2', 3); }
     else if (e.kind === 'steam') { circle(e.x, e.y, 14, 'rgba(255,255,255,.85)'); circle(e.x+9, e.y-9, 9, 'rgba(210,210,210,.8)'); }
     else {
       g.beginPath(); g.moveTo(e.x, e.y); g.lineTo((e.x+e.x2)/2 + 8, (e.y+e.y2)/2 - 8); g.lineTo(e.x2, e.y2);
@@ -627,12 +707,12 @@ function draw() {
 
   if (selected) {
     const o = selected === 'swan' ? { x:CX, y:CY } : selected;
-    ring(o.x, o.y, selected === 'swan' ? 58 : selected.isGun ? 24 : TOWERS[selected.type].range, '#d9731a', 2);
+    ring(o.x, o.y, selected === 'swan' ? 58 : selected.isGun ? 24 : isPenguin(selected) ? PENGUIN_LEVELS[selected.level].radius : TOWERS[selected.type].range, '#d9731a', 2);
     if (flash > 0 && Math.floor(flash * 6) % 2) ring(o.x, o.y, 30, '#e0201a', 7);
   }
   if (mouse && !over() && !s.paused) {
     if (moving !== null) circle(mouse.x, mouse.y, 17, isFree(mouse.x, mouse.y, s.guns[moving]) ? PLAYERS[moving].color : '#999');
-    else if (![...s.towers, ...activeGuns()].some(o => near(o, mouse, 22)) && Math.hypot(mouse.x - CX, mouse.y - CY) > 55) {
+    else if (![...s.towers, ...s.penguins, ...activeGuns()].some(o => near(o, mouse, 22)) && Math.hypot(mouse.x - CX, mouse.y - CY) > 55) {
       const kind = TOWERS[choice], ok = s.paper >= kind.cost && isFree(mouse.x, mouse.y);
       circle(mouse.x, mouse.y, kind.range, ok ? 'rgba(90,160,70,.18)' : 'rgba(220,60,50,.18)');
       circle(mouse.x, mouse.y, 16, ok ? kind.color : '#999');
@@ -673,6 +753,11 @@ const CODEX = [
     ['katana', 'Paper Katana', towerPic('katana'), 'Folded a thousand times. Cuts every enemy within reach.'],
     ['katana2', 'Twin Katana', towerPic('katana2'), 'Two blades, twice the cut.'],
     ['katana3', 'Triple Katana', towerPic('katana3'), 'The master pattern. Three blades turn as one.'],
+  ]],
+  ['Penguins', [
+    ['penguin', 'Origami Penguin', () => drawPenguin({ x:0, y:0, level:0 }), 'Folded from the last page of a winter calendar, it still remembers the cold. It waddles after the nearest enemy and freezes water and fire alike. Frozen enemies cannot move or burn. Giants thaw quickly.'],
+    ['penguin1', 'Frost Penguin', () => drawPenguin({ x:0, y:0, level:1 }), 'A second crease lets its chill reach farther.'],
+    ['penguin2', 'Blizzard Penguin', () => drawPenguin({ x:0, y:0, level:2 }), 'It carries a whole winter. The widest freeze of all.'],
   ]],
   ['The Swan', [
     ['swan0', 'Paper Swan', swanPic(0), 'The original wish. Delicate: 20 health.'],
@@ -741,6 +826,11 @@ const record = o => `${o.kills} kills, ${Math.round(o.damage)} damage`;
 function selectionHtml() {
   if (moving !== null) return 'Click the board to place the gun.';
   if (!selected) return 'Click a defender, a gun or the swan to see its options.';
+  if (isPenguin(selected)) {
+    const p = selected, next = PENGUIN_LEVELS[p.level + 1];
+    return `<span><b>Penguin ${p.number}</b> · level ${p.level + 1} · freeze radius ${PENGUIN_LEVELS[p.level].radius} · ${p.froze} frozen</span>` +
+      (next ? button('penguinUp', `Wider freeze: radius ${next.radius}`, next.cost) : '<span>Fully upgraded!</span>');
+  }
   if (selected === 'swan') {
     const next = SWAN[s.material + 1], regen = REGEN[s.regen], more = REGEN[s.regen + 1];
     return `<span><b>${SWAN[s.material].name} Swan</b> · ${regen.heal ? `heals ${regen.heal} every ${regen.every} level(s)` : 'no healing yet'}</span>` +
@@ -763,7 +853,9 @@ function panels() {
   const t = s.totals;
   let html = `<div><b>Total kills: ${t.kills}</b></div>` +
     Object.entries(t.byType).map(([k, n]) => `<div>· ${DROPS[k].name}: ${n}</div>`).join('') +
-    `<div>Damage dealt: ${Math.round(t.damage)}</div><div>Put each other out: ${t.doused} times</div>` +
+    `<div>Damage dealt: ${Math.round(t.damage)}</div><div>Enemies frozen: ${t.frozen}</div>` +
+    s.penguins.map(p => `<div>· Penguin ${p.number}: ${p.froze} frozen</div>`).join('') +
+    `<div>Put each other out: ${t.doused} times</div>` +
     `<div>Built: ${t.built} · Upgrades: ${t.upgrades} · Repairs: ${t.repairs}</div><div>Burned away: ${t.lost} · Paper spent: ${t.spent}</div>`;
   for (const [family, label] of [['shooter','Shooters'], ['sword','Swords'], ['katana','Katanas']]) {
     const mine = s.towers.filter(o => TOWERS[o.type].family === family);
@@ -779,7 +871,10 @@ function panels() {
 function ui(all) {
   fill('stats', `🦢 ${SWAN[s.material].name} Swan: ${Math.max(0, Math.ceil(s.hp))} / ${maxHp()} &nbsp;|&nbsp; 📄 Paper: ${s.paper} &nbsp;|&nbsp; 💧 Level: ${s.wave} / ${LAST_WAVE}`);
   fill('shop', BASIC.map((k, i) => `<button data-act="pick" data-to="${k}" class="${k === choice ? 'on' : ''}">${i+1}. ${TOWERS[k].name} (${TOWERS[k].cost})</button>`).join('') +
-    '<button data-act="swan">🦢 Upgrade swan</button>');
+    '<button data-act="swan">🦢 Upgrade swan</button>' +
+    (s.penguins.length < PENGUIN_COSTS.length
+      ? button('penguin', `🐧 Penguin ${s.penguins.length + 1} of 3`, PENGUIN_COSTS[s.penguins.length])
+      : '<button disabled>🐧 3 of 3 penguins</button>'));
   // health and stats change constantly, so only redraw that box a couple of times a second
   if (all) fill('selected', selectionHtml());
   fill('movers', opts.custom && calm() ? activeGuns().map(p => `<button data-act="move" data-i="${p.index}">Move ${gunName(p)}</button>`).join('') : '');
@@ -824,6 +919,8 @@ const ACTIONS = {
   move: b => { if (calm()) { moving = +b.dataset.i; selected = null; } },
   pick: b => { choice = b.dataset.to; moving = null; },
   swan: () => { selected = 'swan'; moving = null; },
+  penguin: buyPenguin,
+  penguinUp: () => upgradePenguin(selected),
   material: buyMaterial,
   regen: buyRegen,
   upgrade: b => upgrade(selected, b.dataset.to),
