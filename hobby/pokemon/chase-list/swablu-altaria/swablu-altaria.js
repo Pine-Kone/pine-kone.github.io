@@ -1196,6 +1196,15 @@ const altariaCards = [
         obtainedLocation: null,
         features: [],
         notes: []
+      },
+      {
+        type: "Reverse Holo",
+        image: "/images/pokemon/chase-list/swablu-altaria/altaria-134-191-reverse-holo.jpeg",
+        obtained: true,
+        obtainedDate: "2026-11-28",
+        obtainedLocation: "Unknown",
+        features: ["Reverse Holo"],
+        notes: ["This was sitting in my card collection the whole time and I never realized it, so I have no idea when or where I got it."]
       }
     ]
   },
