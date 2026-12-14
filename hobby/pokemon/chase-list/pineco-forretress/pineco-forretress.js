@@ -750,11 +750,11 @@ const forretressCards = [
       {
         type: "Standard",
         image: "/images/pokemon/chase-list/pineco-forretress/forretress-ex-2-91.jpeg",
-        obtained: false,
-        obtainedDate: null,
-        obtainedLocation: null,
+        obtained: true,
+        obtainedDate: "2026-11-28",
+        obtainedLocation: "Unknown",
         features: [],
-        notes: []
+        notes: ["This was sitting in my card collection the whole time and I never realized it, so I have no idea when or where I got it."]
       }
     ]
   },
