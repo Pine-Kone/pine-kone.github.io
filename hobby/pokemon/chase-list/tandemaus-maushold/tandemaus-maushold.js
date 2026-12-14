@@ -99,6 +99,15 @@ const tandemausCards = [
         obtainedLocation: null,
         features: [],
         notes: []
+      },
+      {
+        type: "Reverse Holo",
+        image: "/images/pokemon/chase-list/tandemaus-maushold/tandemaus-153-182-reverse-holo.jpeg",
+        obtained: true,
+        obtainedDate: "2026-11-07",
+        obtainedLocation: "Friend's house",
+        features: ["Reverse Holo"],
+        notes: ["Went to a friend's house for game night, and her son turned out to be a big Pokemon collector. I asked to see his collection, this one was in it, and I offered to Venmo him for it. I definitely paid way too much for this card."]
       }
     ]
   },
@@ -193,11 +202,11 @@ const mausholdCards = [
       {
         type: "Standard",
         image: "/images/pokemon/chase-list/tandemaus-maushold/maushold-161-198.jpeg",
-        obtained: false,
-        obtainedDate: null,
-        obtainedLocation: null,
+        obtained: true,
+        obtainedDate: "2026-11-07",
+        obtainedLocation: "Friend's house",
         features: [],
-        notes: []
+        notes: ["Went to a friend's house for game night, and her son turned out to be a big Pokemon collector. I asked to see his collection, this one was in it, and I offered to Venmo him for it. I definitely paid way too much for this card."]
       },
       {
         type: "Reverse Holo",
